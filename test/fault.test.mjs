@@ -168,17 +168,20 @@ test('溢出恢复：失败且 surface 没前进，保留原始错误不 retry',
   assert.ok(logs.some(([level, m]) => level === 'warn' && m.includes('context-overflow compaction failed: compile died')))
 })
 
-test('投影配置真的传得下去（engine / 比例 / 单行封顶）', () => {
+test('投影配置：engine/nearShare 已弃用但仍接受，比例与单行封顶照常生效', () => {
+  // 1.3.0 起 engine 与 nearShare 不再参与投影；旧配置不能报错，也不能悄悄改变输出。
   const c = resolveConfig({ engine: 'plan', nearShare: 0.7, farShare: 0.3, factCap: 48, keywordCap: 18 })
-  assert.equal(c.engine, 'plan')
-  assert.equal(c.nearShare, 0.7)
+  assert.equal(c.engine, undefined)
+  assert.equal(c.nearShare, undefined)
   assert.equal(c.farShare, 0.3)
   assert.equal(c.factCap, 48)
   assert.equal(c.keywordCap, 18)
   // 不写时用默认
   const d = resolveConfig({})
-  assert.equal(d.engine, 'time')
-  // 写错要报出来，不许静默丢
-  assert.throws(() => resolveConfig({ engine: 'plan2' }), /must be "time" or "plan"/)
-  assert.throws(() => resolveConfig({ nearShare: 1.5 }), /nearShare/)
+  assert.equal(d.farShare, 0.15)
+  assert.equal(d.factCap, 60)
+  assert.equal(d.keywordCap, 24)
+  // 旧值不再校验，但要接受；未知键仍然报错
+  assert.doesNotThrow(() => resolveConfig({ engine: 'plan2' }))
+  assert.throws(() => resolveConfig({ farShare: 1.5 }), /farShare/)
 })

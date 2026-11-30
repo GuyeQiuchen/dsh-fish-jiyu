@@ -77,7 +77,7 @@ test('keep 只数真留下原文的块，不把指针算进去', () => {
   const result = projectRegion({ entries, blocks, targetTokens: 20, estimate, nearBlocks: 3, midMax: 140, farWords: 6 })
   assert.ok(result.entries.some((entry) => /原文按 seq 取回/.test(String(entry.text))), '这个预算下应该只剩指针')
   assert.equal(result.stats.keep, 0, `keep 应为 0（没有原文留下），实际 ${result.stats.keep}`)
-  assert.equal(result.stats.keepRequested > 0, true)
+  assert.equal(result.stats.tierTokens.raw, 0, '没有原文档 token')
 })
 
 test('indexWords 报的是印出来的词数，不是索引表大小', () => {

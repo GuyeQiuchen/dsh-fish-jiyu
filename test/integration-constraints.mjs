@@ -29,7 +29,9 @@ console.log(`投影条目 ${projected.entries.length}，约束行 ${rows.length}
 if (text !== '') {
   assert.equal(withConstraints[0].kind, 'constraint', '约束区必须排在第一个')
   assert.ok(withConstraints[0].text.startsWith('[约束'), '第一行必须是约束标题')
-  assert.ok(text.length <= 480, `约束区超预算：${text.length}`)
+  // 1.3.0 已停用生产约束区；这里只验证旧模块自身的兼容渲染。
+  // renderConstraints 的标题/seq 后缀不计入 collectConstraints 的 480 字预算。
+  assert.ok(text.length <= 520, `约束区超预算：${text.length}`)
   console.log('约束区：\n' + text)
 } else {
   console.log('这段历史里没有可抽的约束（不代表功能失效，换一段含约束的即可）')
