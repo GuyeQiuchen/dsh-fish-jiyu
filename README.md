@@ -1,4 +1,6 @@
-# 鲫鱼（dsh-fish-jiyu）
+# dsh-fish-jiyu
+
+> English: Deterministic, zero-model context compaction for DeepSeek Harness. Recent turns stay verbatim, older turns become fact lines or keyword plus `seq` pointers, and folded text remains searchable and recallable.
 
 > 聊得再久也找得回：不调模型，比模型压缩更省 token，三段式保留让内容过渡更平滑。
 
@@ -22,7 +24,7 @@
 
 - 设计取向（改代码先读）：[docs/ORIENTATION.md](docs/ORIENTATION.md)
 - 详细说明（做什么、怎么回取、限制、验证数据）：[docs/DETAIL.md](docs/DETAIL.md)
-- 测试：`npm test`（169 个自动化用例，含边界与契约）；真实会话回归：`node test/acceptance.mjs [会话日志路径]`
+- 测试：源码仓库 `npm test`（发布包不含 `test/`，跑测试请用源码仓库；本版新增 12 项账本/报告测试）。真实会话回归：`node test/acceptance.mjs [会话日志路径]`
 - 校准：`JIYU_SEQ_LO=<起始seq> JIYU_SEQ_HI=<结束seq> node test/calibrate.mjs <会话目录名>`
 
 ## 取回原文
@@ -37,24 +39,36 @@
 
 典型用法：先在 `jiyu_search` 里搜到 `seq 3550`，再用 `jiyu_recall(3550, 3550)` 读回原话。不知道 `seq` 也能用，搜索会直接给。
 
-## 约束区
+## 操作账本
 
-压得越久，越容易把「必须遵守什么」折没：中段事实行还会继续折成关键词。所以检查点最前面固定一块约束区，不参与折叠。
+检查点最前面固定一块「本次操作」：只记这次压缩窗口里**实际做了什么**，不判断意义，也不继承上一代。
 
-- **只收用户原话里显式的要求**：不要 / 必须 / 改成 / 最多 / 记得 / 下次 / 回退备份这类祈使句；问句、举例、假设、事实陈述一律不抽（宁可漏，不可抽错）。
-- **每行带 seq**：约束区只负责提醒，原文仍用 `jiyu_recall` 按 seq 取回。
-- **上限 8 行 / 480 字符**（约 300–350 token）：禁止类与带数值的参数优先保留，超了先丢目标。
-- **继承**：第二次压缩从上一份检查点里读回约束段，逐字节不变；同一件事换说法（改成/调高）时保留新说法，并在行尾注明「原 seq X 已被 seq Y 改」。
-- 抽不到就是空串，一个字不占；不改变原有行为。
+- **文件**：写过/改过/删过哪些文件；
+- **命令**：跑过什么，重复命令只计数；
+- **失败**：工具结果里报错的行，最多 2 条；
+- **产物**：生成的 tgz / png / json 等，保留路径和 `seq`。
 
-模拟测试（拿真实会话当题库，含人工标注的正负例）：
+规则：
 
-```sh
-node scripts/sim-constraints.mjs [会话日志路径]
-node test/integration-constraints.mjs [会话日志路径]
-```
+- 只从本次 `shadowedSeqs` 抽，下次压缩整体替换，不保留旧账本；
+- 6 行 / 360 字符，硬上限 8 行 / 480；
+- 排序：失败 > 产物 > 文件 > 命令；
+- 没有工具调用就空着，一个字不占；
+- 账本不是长期档案：长期事实归记忆体，细节按 `seq` 用 `jiyu_recall`。
+
+旧约束区已停用，代码留在 `lib/constraints.js` 只作回退对照，生产不再生成。
 
 ## 装
+
+### npm（推荐）
+
+```sh
+dsh plugin --profile web add dsh-fish-jiyu
+```
+
+npm 上的版本是 `1.3.0`，对应本地源码里的 `1.3.0.neo`。装完重启 DSH。
+
+### 本地 tgz / 源码
 
 ```sh
 # Windows
@@ -87,6 +101,9 @@ node test/integration-constraints.mjs [会话日志路径]
 
 ## 变更
 
+- **1.3.0.neo（2026-11-30）**：约束区换成操作账本——检查点最前只记本次压缩的文件、命令、失败、产物，不再抽祈使句、不再跨压缩继承；报告加 `ledger` / `summary.ledgerTokens`，旧 `constraints` 保留 `null` 兼容。细节见 `docs/CHANGES-1.3.0.neo.md`。
+- **1.2.2.neo（2026-11-30）**：版本后缀 `.neo` 从此固定；文档清理（删除过期验收清单、测试说明、vcc 历史说明、进度/合并清单标为历史快照）。代码与 1.2.2 相同。细节见 `docs/CHANGES-1.2.2.neo.md`。
+- **1.2.2（2026-11-28）**：修约束区误抽（「别人/别的/别处」不再当「别」）与旧检查点清洗；8 行满时为 fresh 留槽；报告区分待压区/整段上下文，并记 `freshKept/freshMerged/freshDropped`。细节见 `docs/CHANGES-1.2.2.md`。
 - **1.2.1（2026-11-28）**：修安装路径——`- insert:` 不再被判坏、从 local-packages 自复制不再清空源目录、安装不再复制 test；弃用警告去重。细节见 `docs/CHANGES-1.2.1.md`。
 - **1.2.0（2026-11-28）**：`engine` 与 `nearShare` 弃用——仍接受、只警告、不生效；plan 是唯一引擎。细节见 `docs/CHANGES-1.2.0.md`。
 - **1.1.1（2026-11-28）**：包自带模板不再写 `engine: plan`（plan 已是唯一且默认的引擎）。细节见 `docs/CHANGES-1.1.1.md`。

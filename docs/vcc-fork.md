@@ -1,6 +1,8 @@
-# lib/vcc/ 的来源、偏离与维护约定
+# lib/vcc/ 的来源、偏离与维护约定（历史）
 
-这份文件只干一件事：说清 `lib/vcc/` 那六个文件从哪来、我们改过哪几处、以后宿主变了怎么跟进。
+> **2026-11-27 起 `lib/vcc/` 已删除，代码搬到 `lib/engine/`。** 下面“本仓库”列是搬入时的旧路径，保留作来源映射，不是当前目录；当前结构看 `README.md` 与 `docs/DETAIL.md`。
+
+这份文件说清那六个文件从哪来、我们改过哪几处、以后宿主变了怎么跟进。
 
 ## 一、来源
 
@@ -36,7 +38,7 @@
 - `compiler.js` / `region.js` / `preset-check.js` / `shadow-check.js` / `session-compat.js`：差异仅为文件头 4 行；
 - `engine.js`：文件头 4 行 + 一处功能改动（4 行注释 + 2 行代码）。
 
-以后每次动 `lib/vcc/`，就在上表追加一行：文件、改了什么、为什么、日期。
+以后改 `lib/engine/` 里对应的移植文件，就在上表追加一行：文件、改了什么、为什么、日期；旧路径只作映射。
 
 ## 三、我们依赖宿主的接口（共 23 个）
 
@@ -76,16 +78,15 @@
 
 上游的改动是为他们那套引擎服务的。我们只借用「引擎注册 + 会话编译」这层地基，投影、取回、报告都是自己的。跟着上游 merge，等于让别人的假设覆盖自己的设计；跟着看宿主源码，拿到的是同一份一手信息，还不会引入不匹配。
 
-## 2026-11-27：编译器已换掉
+## 2026-11-27：编译器和引擎都已换掉，lib/vcc 已删除
 
-`lib/vcc/compiler.js` 不再被生产代码引用（条目渲染、词元估算、噪声剥除、检查点折叠都在 `lib/compiler/`）。
-引擎 `lib/vcc/engine.js` 仍在用。等引擎也换完、确认零引用后再删本目录并撤许可声明。
-
-## 2026-11-27：引擎也搬进来了，lib/vcc 已删除
+`lib/vcc/compiler.js` 与 `lib/vcc/engine.js` 都不再被生产代码引用：
+条目渲染、词元估算、噪声剥除、检查点折叠在 `lib/compiler/`，引擎在 `lib/engine/`。
+`lib/vcc/` 目录已删除。
 
 `lib/engine/` 里的 `base.js`、`region.js`、`preset-check.js`、`shadow-check.js`、`session-compat.js`
 是 vcc 引擎内核的移植：行为未改，只把 `@deepseek-ai/*` 的 import 收敛到 `lib/host.js` 一处。
 编译器的同名实现已在 0.4.27 换成 `lib/compiler/`（自己写的）。
 
-许可：本目录的移植代码仍属 MIT 派生，`LICENSE` 与本文保留署名；README 的产品文案不提 vcc。
+许可：`lib/engine/` 里的移植代码仍属 MIT 派生，`LICENSE` 与本文保留署名；README 的产品文案不提 vcc。
 影子对照：`tools/shadow-compare.mjs` 用 0.4.28 的 tgz 当基线，比配置解析、引擎形状、编译与投影。

@@ -22,8 +22,8 @@ import {
 } from './lib/engine/api.js'
 // —— 决策报告（可删）：写一份 last-report.json，供 jiyu_inspect 读。
 import { makeReport, writeReport } from './lib/report.js'
-// —— 约束区（可删）：把用户明确要求单独留一块，不参与折叠。
-import { collectConstraints, renderConstraints, prependConstraintEntry } from './lib/constraints.js'
+// —— 操作账本：只记本次压缩里做了什么，不继承、不判断重要性。
+import { collectOperationLedger, prependEntry } from './lib/operation-ledger.js'
 // —— 暂缓模块（可删）：工具入口在 tool.js；这里只用状态判断。
 import { isHeld, holdState } from './lib/hold.js'
 // —— 搬运诊断：模块被执行时留个时间戳，用来区分「没被加载」和「加载了但没激活」。
@@ -265,9 +265,7 @@ function collectCompileNodes(prepared) {
     } catch {
       message = null
     }
-    // 2026-11-23：把来源一起带下去。约束区只该收「主人说的话」，
-    // 而 runtime-context / schedule / 记忆注入都挂在 user 角色上，只能靠 source.kind 分。
-    out.push({ seq: Number(seq), message, sourceKind: String(event?.data?.source?.kind ?? '') })
+    out.push({ seq: Number(seq), message })
   }
   return out
 }
@@ -389,37 +387,21 @@ export class FishLinearEngine extends DefaultEngine {
         factCap: Number(this.config?.factCap ?? DEFAULT_FACT_CAP),
         keywordCap: Number(this.config?.keywordCap ?? DEFAULT_KEYWORD_CAP),
       })
-      // —— 约束区：紧跟在投影之后拼在最前。它不参与折叠，只继承 + 新抽。
-      // 抽不出东西就是空串，一个字都不占，也不会改变原有行为。
-      // 2026-11-23 为什么在外面转一次：nodes 是 `{ seq, message }`（编译器的形状），
-      // collectConstraints 要的是 `{ seq, role, text }`。直接把 nodes 递进去，text 恒为空，
-      // 每次都抽出 0 条——report 里 constraints 一直是 null。而单测喂的是 role/text 形状，
-      // 所以测试全绿、真机从来没生效过一次。这是 0.4.5 的实伤。
-      // 只认「主人真正说的话」和「旧检查点里的约束段」。
-      // runtime-context / schedule / skill-catalog / 记忆注入全都挂在 user 角色上，
-      // 光看角色会把模板句当成主人的要求继承下去。sourceKind 为空时（单测、旧形状）不拦。
-      const 收这个来源 = (kind) => kind === '' || kind === 'user' || kind === 'compact-checkpoint'
-      const constraintNodes = nodes
-        .map((node) => ({
-          seq: Number(node?.seq ?? 0),
-          role: String(node?.message?.role ?? ''),
-          text: stripReminders(textOf(node?.message)),
-          sourceKind: String(node?.sourceKind ?? ''),
-        }))
-        .filter((node) => node.text !== '' && 收这个来源(node.sourceKind))
-      const constraintInfo = collectConstraints(constraintNodes)
-      const constraintText = renderConstraints(constraintInfo.rows)
+      // —— 操作账本：只记本次压缩窗口里的文件/命令/失败/产物。
+      // 不读旧账本、不继承、不判断重要性；没有工具调用就是空串。
+      const ledger = collectOperationLedger(prepared)
+      const ledgerText = ledger.text
       // —— 会话体量提醒：过 6 万条就顶一行，平时不占字。
       // 2026-11-24 为什么放在压缩时：体积没有天花板，真正的墙是日志解析与内存，
       // 而这个信号不会自己冒出来——每次压缩是唯一稳定能看到 seqTo 的时刻。
       const maxSeq = nodes.reduce((m, node) => Math.max(m, Number(node?.seq ?? 0)), 0)
       const alertText = sessionAlert(maxSeq) + unknownAlert(unknownTypes)
-      // 顺序：提醒先进，约束再进，所以约束永远在最前。
-      const withAlert = prependConstraintEntry(projected.entries, alertText, maxSeq)
-      const entries = prependConstraintEntry(withAlert, constraintText, Number(prepared?.shadowedSeqs?.[0] ?? 0))
-      const constraintTokens = constraintText === '' ? 0 : estimateTokens(constraintText)
+      // 顺序：提醒先进，账本再进，所以账本永远在最前。
+      const withAlert = prependEntry(projected.entries, alertText, maxSeq, 'alert')
+      const entries = prependEntry(withAlert, ledgerText, Number(prepared?.shadowedSeqs?.[0] ?? 0), 'ledger')
+      const ledgerTokens = ledgerText === '' ? 0 : estimateTokens(ledgerText)
       const alertTokens = alertText === '' ? 0 : estimateTokens(alertText)
-      const after = projected.stats.tokens + constraintTokens + alertTokens
+      const after = projected.stats.tokens + ledgerTokens + alertTokens
       // 压不掉还不如不压：交给父类结果，别硬投影出一个更大的检查点。
       if (baseTokens > 0 && after >= baseTokens * 0.98) {
         return { ...result, linear: { skipped: 'not-smaller', baseTokens, generousTokens, after } }
@@ -436,8 +418,8 @@ export class FishLinearEngine extends DefaultEngine {
           before: baseTokens,
           after,
           stats: projected.stats,
-          // 四档之外的两块，单独记账：报告才能自己证明「四档 + 约束 + 提醒 = 压后」。
-          constraintTokens,
+          // 四档之外的两块，单独记账：报告才能自己证明「四档 + 账本 + 提醒 = 压后」。
+          ledgerTokens,
           alertTokens,
           // base.compile() 的返回里没有 shadowedRange（它由事务在提交后补上），
           // 所以这里用 prepared 上的真实值，别写一个恒 null 的字段。
@@ -454,7 +436,10 @@ export class FishLinearEngine extends DefaultEngine {
           seqTo: seqs.length ? seqs.reduce((a, b) => (a > b ? a : b)) : 0,
           sessionEvents: maxSeq,
           blockTypes: Object.fromEntries(unknownTypes),
-          constraints: constraintInfo.rows.length === 0 ? null : constraintInfo,
+          ledger: ledger.rows.length === 0 ? null : ledger,
+          // 旧字段保留为 null，兼容读 constraints 的旧读者。
+          constraints: null,
+          constraintTokens: 0,
         }),
       )
       return {
@@ -473,10 +458,12 @@ export class FishLinearEngine extends DefaultEngine {
           mid: projected.stats.mid,
           far: projected.stats.far,
           indexWords: projected.stats.indexWords,
-          constraints: constraintInfo.rows.length,
-          constraintCarried: constraintInfo.carried,
-          constraintFresh: constraintInfo.fresh,
-          constraintTokens,
+          ledger: ledger.rows.length,
+          ledgerFiles: ledger.stats.files,
+          ledgerCommands: ledger.stats.commands,
+          ledgerFailures: ledger.stats.failures,
+          ledgerArtifacts: ledger.stats.artifacts,
+          ledgerTokens,
           alert: alertText !== '',
         },
       }

@@ -18,7 +18,7 @@
 |---|---|---|
 | 压缩后端 | `ctx.compaction` 的引擎，条目含 seq，可被宿主折成检查点 | 宿主 |
 | 取回工具 | `jiyu_search` / `jiyu_recall` / `jiyu_blocks` | 模型、其他插件 |
-| 报告文件 | `~/.dsh/fish-jiyu/reports/<session>.json`（数组，最新在前）与 `last-report.json`；字段：`at / session / before / after / cap / target / seqFrom / seqTo / summary{blocks,keep,near,mid,far,indexWords} / blocks[{seq,tier,tierName,reason}]` | 记忆体（压缩线）等 |
+| 报告文件 | `~/.dsh/fish-jiyu/reports/<session>.json`（数组，最新在前）与 `last-report.json`；字段：`at / session / provider / cap / target / before / after / ratio / shadowed{start,end,tokens} / shadowedRatio / seqFrom / seqTo / ledger / summary{blocks,keep,near,mid,far,indexWords,ledgerTokens} / constraints / blocks[{seq,tier,tierName,reason}]` | 记忆体（压缩线）等 |
 
 **报告字段是接口，不是实现细节**：只增不改——加字段随便，改字段名或语义算破坏性变更。
 
@@ -30,7 +30,8 @@ seqFrom seqTo summary blocks
 ```
 
 `blocks[]` 里每项必有 `seq tier tierName reason`；`summary` 必有 `blocks keep near mid far indexWords`。
-`constraints` 是可选字段（没有约束区时为 null）。
+`ledger` 是可选字段：本次压缩抽到的文件、命令、失败、产物；没有工具调用时为 null。
+`constraints` 是旧约束区字段，1.3 起不再生成，固定为 null，保留给旧读者。
 
 这条由 `test/report-schema.test.mjs` 钉住：谁改名，测试红。
 
