@@ -186,3 +186,27 @@ test('present 出来的 md 只进文件，不进产物', () => {
   assert.doesNotMatch(ledger.text, /产物：.*CHANGES\.md/)
   assert.equal(ledger.stats.artifacts, 1)
 })
+
+test('同一失败文本重复出现时，展示最新那一条', () => {
+  const events = new Map([
+    [1, call('c1', 'bash', { command: 'node missing.mjs' })],
+    [2, result('c1', 'Error: module not found', true)],
+    [3, call('c2', 'bash', { command: 'node missing.mjs' })],
+    [4, result('c2', 'Error: module not found', true)],
+  ])
+  const ledger = collectOperationLedger(prepared(events))
+  assert.equal(ledger.stats.failures, 2)
+  assert.match(ledger.text, /（seq 4）/)
+  assert.doesNotMatch(ledger.text, /（seq 2）/)
+})
+
+test('同一产物路径重复出现时，记最新 seq', () => {
+  const events = new Map([
+    [1, call('c1', 'present', { path: '/tmp/out.tgz' })],
+    [2, result('c1', 'ok')],
+    [3, call('c2', 'present', { path: '/tmp/out.tgz' })],
+    [4, result('c2', 'ok')],
+  ])
+  const ledger = collectOperationLedger(prepared(events))
+  assert.match(ledger.text, /产物：.*out\.tgz（seq 3）/)
+})
