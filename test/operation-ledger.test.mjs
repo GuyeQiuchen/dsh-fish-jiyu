@@ -38,9 +38,9 @@ test('抽文件/命令/失败/产物，按优先级排列', () => {
   assert.match(ledger.text, /失败：.*ERR_MODULE_NOT_FOUND/)
   assert.match(ledger.text, /产物：.*out\.tgz/)
   assert.match(ledger.text, /文件：.*app\.js/)
-  assert.match(ledger.text, /命令：.*node --test/)
+  assert.match(ledger.text, /命令：.*node ×2/)
   assert.equal(ledger.stats.files, 1)
-  assert.equal(ledger.stats.commands, 2)
+  assert.equal(ledger.stats.commands, 1)
   assert.equal(ledger.stats.failures, 1)
   assert.equal(ledger.stats.artifacts, 1)
   assert.ok(ledger.text.indexOf('失败：') < ledger.text.indexOf('文件：'))
@@ -56,7 +56,7 @@ test('相同命令合并计数，不重复成行', () => {
   ])
   const ledger = collectOperationLedger(prepared(events))
   assert.equal((ledger.text.match(/命令：/g) ?? []).length, 1)
-  assert.match(ledger.text, /node --test ×2/)
+  assert.match(ledger.text, /命令：node ×2/)
 })
 
 test('没有工具调用时为空；读文件不算改过', () => {
@@ -81,7 +81,7 @@ test('命令里的密钥被脱敏', () => {
   ])
   const ledger = collectOperationLedger(prepared(events))
   assert.doesNotMatch(ledger.text, /abc123/)
-  assert.match(ledger.text, /--token \*\*\*/)
+  assert.match(ledger.text, /命令：curl ×1/)
 })
 
 test('超预算按优先级截断，不超行数/字符', () => {
@@ -142,4 +142,47 @@ test('Authorization: Bearer 也不漏', () => {
   ])
   const ledger = collectOperationLedger(prepared(events))
   assert.doesNotMatch(ledger.text, /abc123/)
+})
+
+
+test('文本里出现 failures 但 isError=false，不算失败', () => {
+  const events = new Map([
+    [1, call('c1', 'bash', { command: 'grep -n failures file.txt' })],
+    [2, result('c1', '41: failures), but the summarization step is replaced')],
+  ])
+  const ledger = collectOperationLedger(prepared(events))
+  assert.equal(ledger.stats.failures, 0)
+  assert.doesNotMatch(ledger.text, /失败：/)
+})
+
+test('isError=true 即使文本没有 error/fail 也算失败', () => {
+  const events = new Map([
+    [1, call('c1', 'bash', { command: 'node missing.mjs' })],
+    [2, result('c1', 'command exited 1', true)],
+  ])
+  const ledger = collectOperationLedger(prepared(events))
+  assert.equal(ledger.stats.failures, 1)
+  assert.match(ledger.text, /失败：command exited 1/)
+})
+
+test('按 start/end 扫窗口，不依赖 shadowedSeqs 是否含工具事件', () => {
+  const events = new Map([
+    [1, call('c1', 'bash', { command: 'node --test' })],
+    [2, result('c1', '178 tests pass')],
+  ])
+  const ledger = collectOperationLedger({ start: 1, end: 2, shadowedSeqs: [1], session: { eventAt: (seq) => events.get(seq) } })
+  assert.match(ledger.text, /命令：node ×1/)
+  assert.equal(ledger.stats.commands, 1)
+})
+
+test('present 出来的 md 只进文件，不进产物', () => {
+  const events = new Map([
+    [1, call('c1', 'present', { files: [{ path: '/tmp/CHANGES.md' }, { path: '/tmp/pkg.tgz' }] })],
+    [2, result('c1', 'presented')],
+  ])
+  const ledger = collectOperationLedger(prepared(events))
+  assert.match(ledger.text, /文件：.*CHANGES\.md/)
+  assert.match(ledger.text, /产物：.*pkg\.tgz/)
+  assert.doesNotMatch(ledger.text, /产物：.*CHANGES\.md/)
+  assert.equal(ledger.stats.artifacts, 1)
 })
