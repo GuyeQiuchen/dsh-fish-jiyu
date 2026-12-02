@@ -24,7 +24,7 @@ import {
 import { makeReport, writeReport } from './lib/report.js'
 // —— 操作账本：只记本次压缩里做了什么，不继承、不判断重要性。
 import { collectOperationLedger, prependEntry } from './lib/operation-ledger.js'
-// —— 回合后工具小切（默认 off；shadow 只算不写）。
+// —— 回合收尾工具小切（默认 off；shadow 只算不写）。
 import { applyPrunings, resolveToolPruneConfig, selectTurnPrunings, toolPruneGainOk } from './lib/tool-prune.js'
 // —— 暂缓模块（可删）：工具入口在 tool.js；这里只用状态判断。
 import { isHeld, holdState } from './lib/hold.js'
@@ -364,48 +364,52 @@ export class FishLinearEngine extends DefaultEngine {
   }
 
   /**
-   * 回合结束后的小切入口。默认 off；shadow 只计算并写日志，on 才改 surface。
-   * 用 agent.runMaintenance 和鲫鱼的阈值压缩串行，不另注册 compaction 服务。
+   * 回合收尾时的小切入口。默认 off；shadow 只计算并写日志，on 才改 surface。
+   * 必须挂在 agent/turn-stopping（turn 仍打开）而不是 turn/end：turn/end 之后追加
+   * tool/result 替换行会被会话格式校验判为 outside an open turn，整段会话损坏。
    */
   _installToolPrune(ctx) {
     const mode = String(this.toolPruneConfig.mode ?? 'off')
     if (mode !== 'shadow' && mode !== 'on') return
-    ctx.effect(() => ctx.on('session/event', (session, event) => {
-      try {
-        const id = String(session?.id ?? '')
-        if (id === '') return
-        if (event?.type === 'turn/start') {
-          this._toolPruneTurnStart.set(id, event.seq)
-          return
+    ctx.effect(() => {
+      const rememberTurnStart = ctx.on('session/event', (session, event) => {
+        try {
+          if (event?.type !== 'turn/start') return
+          const id = String(session?.id ?? '')
+          if (id !== '') this._toolPruneTurnStart.set(id, event.seq)
+        } catch {
+          /* 记不下来最多这一轮不切 */
         }
-        if (event?.type !== 'turn/end') return
-        const turn = Number(event.data?.turn)
-        if (!Number.isInteger(turn)) return
-        if (this._toolPruneLastTurn.get(id) === turn) return
-        this._toolPruneLastTurn.set(id, turn)
-        const fromSeq = this._toolPruneTurnStart.get(id)
-        this._toolPruneTurnStart.delete(id)
-        const agent = ctx.get('agents')?.get?.(id)
-        if (agent === undefined || agent === null) return
-        // turn/end 落盘时 agent 还在收尾；等 idle 再拿维护锁，避免和鲫鱼抢。
-        void agent.whenIdle().then(() => agent.runMaintenance(async (signal) => {
-          if (signal.aborted) return
-          this._runToolPruneTurn(session, turn, { fromSeq, toSeq: event.seq })
-        })).catch((error) => {
+      })
+      // 必须在 turn 关闭前写替换行：turn/end 之后追加 tool/result 会被格式校验判为
+      // “outside an open turn”，整段会话损坏。agent/turn-stopping 是宿主的回合收尾钩子，
+      // 此时 turn 仍打开，替换行合法；它也不再需要 whenIdle / runMaintenance。
+      const pruneAtTurnStop = ctx.on('agent/turn-stopping', (payload) => {
+        try {
+          const agent = payload?.agent
+          const session = agent?.session
+          const turn = Number(payload?.turn)
+          if (session === undefined || session === null || !Number.isInteger(turn)) return
+          const id = String(session.id ?? '')
+          if (id === '' || this._toolPruneLastTurn.get(id) === turn) return
+          this._toolPruneLastTurn.set(id, turn)
+          const fromSeq = this._toolPruneTurnStart.get(id)
+          this._toolPruneTurnStart.delete(id)
+          const toSeq = Number(session.seq ?? 0) || undefined
+          this._runToolPruneTurn(session, turn, { fromSeq, toSeq })
+        } catch (error) {
           try {
             console.warn(`compaction-jiyu: tool prune skipped: ${String(error?.message ?? error)}`)
           } catch {
             /* 日志不可用也不能挂 */
           }
-        })
-      } catch (error) {
-        try {
-          console.warn(`compaction-jiyu: tool prune listener failed: ${String(error?.message ?? error)}`)
-        } catch {
-          /* 没有 stderr 也不能挂 */
         }
+      })
+      return () => {
+        try { rememberTurnStart?.() } catch { /* 已释放 */ }
+        try { pruneAtTurnStop?.() } catch { /* 已释放 */ }
       }
-    }))
+    })
   }
 
   /** 执行一回合的小切（shadow 只写日志，on 才替换）。 */

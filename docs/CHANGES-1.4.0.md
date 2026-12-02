@@ -26,4 +26,9 @@
 node --test test/*.test.mjs
 ```
 
-181 项通过，0 失败。
+源码仓库全量通过；具体数字以本次发布记录为准。
+
+## 注意
+
+- 1.4.0 的小切在 `turn/end` 之后写替换行，会导致会话格式校验失败（`tool/result is outside an open turn`）。
+  已在 1.4.1 改到 `agent/turn-stopping`；1.4.0 不应再开启 `toolPrune.mode: on`。
