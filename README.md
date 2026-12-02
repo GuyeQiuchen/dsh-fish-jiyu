@@ -24,8 +24,7 @@
 
 - 设计取向（改代码先读）：[docs/ORIENTATION.md](docs/ORIENTATION.md)
 - 详细说明（做什么、怎么回取、限制、验证数据）：[docs/DETAIL.md](docs/DETAIL.md)
-- 测试：源码仓库 `npm test`（发布包不含 `test/`，跑测试请用源码仓库；本版新增 12 项账本/报告测试）。真实会话回归：`node test/acceptance.mjs [会话日志路径]`
-- 校准：`JIYU_SEQ_LO=<起始seq> JIYU_SEQ_HI=<结束seq> node test/calibrate.mjs <会话目录名>`
+- 测试：源码仓库 `npm test`（发布包不含 `test/`，跑测试请用源码仓库；当前全量 181 项）。
 
 ## 取回原文
 
@@ -66,7 +65,7 @@
 dsh plugin --profile web add dsh-fish-jiyu
 ```
 
-npm 上的版本是 `1.3.0`，对应本地源码里的 `1.3.0.neo`。装完重启 DSH。
+npm 上的版本是 `1.4.0`，对应本地源码。装完重启 DSH。
 
 ### 本地 tgz / 源码
 
@@ -101,6 +100,7 @@ npm 上的版本是 `1.3.0`，对应本地源码里的 `1.3.0.neo`。装完重�
 
 ## 变更
 
+- **1.4.0（2026-12-02）**：回合后工具小切（默认 off，影子/上线两档）；查询类 bash 门槛 800；阈值默认 0.35→0.5；操作账本按事件范围扫描、失败只认 `isError`、命令按可执行名聚合；文档清理。细节见 `docs/CHANGES-1.4.0.md`。
 - **1.3.0.neo（2026-11-30）**：约束区换成操作账本——检查点最前只记本次压缩的文件、命令、失败、产物，不再抽祈使句、不再跨压缩继承；报告加 `ledger` / `summary.ledgerTokens`，旧 `constraints` 保留 `null` 兼容。细节见 `docs/CHANGES-1.3.0.neo.md`。
 - **1.2.2.neo（2026-11-30）**：版本后缀 `.neo` 从此固定；文档清理（删除过期验收清单、测试说明、vcc 历史说明、进度/合并清单标为历史快照）。代码与 1.2.2 相同。细节见 `docs/CHANGES-1.2.2.neo.md`。
 - **1.2.2（2026-11-28）**：修约束区误抽（「别人/别的/别处」不再当「别」）与旧检查点清洗；8 行满时为 fresh 留槽；报告区分待压区/整段上下文，并记 `freshKept/freshMerged/freshDropped`。细节见 `docs/CHANGES-1.2.2.md`。

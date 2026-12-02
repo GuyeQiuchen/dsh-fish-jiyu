@@ -33,7 +33,7 @@ seqFrom seqTo summary blocks
 `ledger` 是可选字段：本次压缩抽到的文件、命令、失败、产物；没有工具调用时为 null。
 `constraints` 是旧约束区字段，1.3 起不再生成，固定为 null，保留给旧读者。
 
-这条由 `test/report-schema.test.mjs` 钉住：谁改名，测试红。
+这条字段约定由 `test/report-ledger.test.mjs` 覆盖；schema 变更时要补测试，不能只改文档。
 
 ## 冻结（保留现状，不删不改不加）
 

@@ -14,10 +14,12 @@
   - id: compaction-jiyu
     name: 'dsh-fish-jiyu/engine'
     config:
-      thresholdRatio: 0.35
+      # 2026-12-01：小切验证后，默认触发线从 0.35 调到 0.5。
+      # 0.5 是包自带默认；这里显式写一遍，和默认保持一致。
+      thresholdRatio: 0.5
       retainTurns: 1
       retainTokens: 16384
-  # 暂缓工具单独一个 entry（和原来 vcc 的 tool-recall 一样）：宿主只给声明过的
+  # 暂缓工具单独一个 entry：宿主只给声明过的
   # 插件注入 tools，塞进引擎类里拿不到。删掉这一行 = 没有 jiyu_hold，
   # 引擎那半的暂缓判断仍能工作，只是没人能调。
   - id: jiyu-hold

@@ -12,7 +12,7 @@
  *   - 远段：每块只剩关键词，外加一条「关键词 → seq」索引，供 search/recall 取回。
  * 旧检查点一律折成指针，避免上一次的检查点正文被原样重复（雪球的根）。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { unknownTypesOf } from './lib/blocks.js'
@@ -24,6 +24,8 @@ import {
 import { makeReport, writeReport } from './lib/report.js'
 // —— 操作账本：只记本次压缩里做了什么，不继承、不判断重要性。
 import { collectOperationLedger, prependEntry } from './lib/operation-ledger.js'
+// —— 回合后工具小切（默认 off；shadow 只算不写）。
+import { applyPrunings, resolveToolPruneConfig, selectTurnPrunings, toolPruneGainOk } from './lib/tool-prune.js'
 // —— 暂缓模块（可删）：工具入口在 tool.js；这里只用状态判断。
 import { isHeld, holdState } from './lib/hold.js'
 // —— 搬运诊断：模块被执行时留个时间戳，用来区分「没被加载」和「加载了但没激活」。
@@ -95,8 +97,8 @@ const NEAR_TEXT_TOKENS = 2048
 const NEAR_USER_TOKENS = 4096
 /** 投影至少要压掉一成，否则不如直接交基类的结果。 */
 const SHRINK_KEEP = 0.85
-/** 读不到 thresholdRatio 时按这个算（本机配的是 0.35）。 */
-const DEFAULT_THRESHOLD = 0.35
+/** 读不到 thresholdRatio 时按这个算（2026-12-01 起包默认 0.5）。 */
+const DEFAULT_THRESHOLD = 0.5
 /** 目标取触发线的这一份：压完落在线下，才不会一压再压。 */
 const TARGET_SHARE = 0.5
 
@@ -149,7 +151,7 @@ function textOf(message) {
 
 /**
  * 把待压区段的节点整理成块划分的输入。
- * @param prepared - vcc 传进来的已计价快照。
+ * @param prepared - 引擎基类传来的已计价快照。
  * @returns `{ seq, role, text, time, tool }[]`。
  */
 /**
@@ -271,7 +273,7 @@ function collectCompileNodes(prepared) {
 }
 
 /**
- * 检查点总量上限：先问引擎自己的解析（vcc 会返回 checkpointCap），再退回配置，最后用默认。
+ * 检查点总量上限：先问引擎自己的解析（基类会返回 checkpointCap），再退回配置，最后用默认。
  * @param engine - 引擎实例。
  * @param prepared - 已计价快照。
  * @returns cap（编译器 token）。
@@ -295,9 +297,151 @@ function sessionIdOf(prepared) {
   return String(id ?? '')
 }
 
+/** 小切日志：shadow/on 都追加，永不改会话。 */
+function toolPruneLogPath() {
+  const home = String(process.env.DSH_HOME ?? '').trim() || path.join(homedir(), '.dsh')
+  const dir = path.join(home, 'fish-jiyu')
+  mkdirSync(dir, { recursive: true })
+  return path.join(dir, 'tool-prune-shadow.jsonl')
+}
+
+function appendToolPruneLog(row) {
+  try {
+    appendFileSync(toolPruneLogPath(), `${JSON.stringify(row)}\n`, 'utf8')
+  } catch {
+    /* 日志写不进去不能影响主流程 */
+  }
+}
+
+/** 用宿主 token meter 算 prefix/tail，拿不到就返回 0。 */
+function pruneCoverage(engine, session, selected) {
+  const first = selected[0]?.seq
+  if (first === undefined) return { prefixTokens: 0, tailTokens: 0, prefixShare: 0 }
+  let measurement
+  try {
+    measurement = engine.ctx.tokenMeter.measure(session)
+  } catch {
+    return { prefixTokens: 0, tailTokens: 0, prefixShare: 0 }
+  }
+  const nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
+  const startIdx = nodes.findIndex((node) => Number(node?.seq) === Number(first))
+  if (startIdx < 0) return { prefixTokens: 0, tailTokens: 0, prefixShare: 0 }
+  let prefixTokens = 0
+  let tailTokens = 0
+  for (let index = 0; index < nodes.length; index += 1) {
+    const tokens = Number(nodes[index]?.tokens ?? 0)
+    if (index < startIdx) prefixTokens += tokens
+    else tailTokens += tokens
+  }
+  return {
+    prefixTokens,
+    tailTokens,
+    prefixShare: prefixTokens + tailTokens > 0 ? prefixTokens / (prefixTokens + tailTokens) : 0,
+  }
+}
+
 export class FishLinearEngine extends DefaultEngine {
   /** 设置面板另开一节，别和 vcc、fold 抢同一个键。 */
   static SETTINGS_NAMESPACE = 'compaction-jiyu'
+
+  constructor(ctx, config = {}) {
+    super(ctx, config)
+    // 小切是附加功能：任何配置/监听失败都退回 off，绝不能连累鲫鱼启动。
+    this.toolPruneConfig = { mode: 'off' }
+    this._toolPruneLastTurn = new Map()
+    this._toolPruneTurnStart = new Map()
+    try {
+      this.toolPruneConfig = resolveToolPruneConfig(config?.toolPrune ?? {})
+      this._installToolPrune(ctx)
+    } catch (error) {
+      this.toolPruneConfig = { mode: 'off' }
+      try {
+        console.warn(`compaction-jiyu: tool prune disabled: ${String(error?.message ?? error)}`)
+      } catch {
+        /* 没有 stderr 也不能挂 */
+      }
+    }
+  }
+
+  /**
+   * 回合结束后的小切入口。默认 off；shadow 只计算并写日志，on 才改 surface。
+   * 用 agent.runMaintenance 和鲫鱼的阈值压缩串行，不另注册 compaction 服务。
+   */
+  _installToolPrune(ctx) {
+    const mode = String(this.toolPruneConfig.mode ?? 'off')
+    if (mode !== 'shadow' && mode !== 'on') return
+    ctx.effect(() => ctx.on('session/event', (session, event) => {
+      try {
+        const id = String(session?.id ?? '')
+        if (id === '') return
+        if (event?.type === 'turn/start') {
+          this._toolPruneTurnStart.set(id, event.seq)
+          return
+        }
+        if (event?.type !== 'turn/end') return
+        const turn = Number(event.data?.turn)
+        if (!Number.isInteger(turn)) return
+        if (this._toolPruneLastTurn.get(id) === turn) return
+        this._toolPruneLastTurn.set(id, turn)
+        const fromSeq = this._toolPruneTurnStart.get(id)
+        this._toolPruneTurnStart.delete(id)
+        const agent = ctx.get('agents')?.get?.(id)
+        if (agent === undefined || agent === null) return
+        // turn/end 落盘时 agent 还在收尾；等 idle 再拿维护锁，避免和鲫鱼抢。
+        void agent.whenIdle().then(() => agent.runMaintenance(async (signal) => {
+          if (signal.aborted) return
+          this._runToolPruneTurn(session, turn, { fromSeq, toSeq: event.seq })
+        })).catch((error) => {
+          try {
+            console.warn(`compaction-jiyu: tool prune skipped: ${String(error?.message ?? error)}`)
+          } catch {
+            /* 日志不可用也不能挂 */
+          }
+        })
+      } catch (error) {
+        try {
+          console.warn(`compaction-jiyu: tool prune listener failed: ${String(error?.message ?? error)}`)
+        } catch {
+          /* 没有 stderr 也不能挂 */
+        }
+      }
+    }))
+  }
+
+  /** 执行一回合的小切（shadow 只写日志，on 才替换）。 */
+  _runToolPruneTurn(session, turn, range = undefined) {
+    const mode = String(this.toolPruneConfig.mode ?? 'off')
+    if (mode !== 'shadow' && mode !== 'on') return
+    const result = selectTurnPrunings(session, turn, this.toolPruneConfig, range)
+    const coverage = pruneCoverage(this, session, result.selected)
+    const gainOk = result.selected.length > 0 && toolPruneGainOk({
+      savedTotal: result.savedTotal,
+      tailTokens: coverage.tailTokens,
+      prefixShare: coverage.prefixShare,
+    }, this.toolPruneConfig)
+    const row = {
+      at: new Date().toISOString(),
+      session: String(session?.id ?? ''),
+      turn,
+      mode,
+      candidates: result.candidates.length,
+      selected: result.selected.length,
+      savedTokens: result.savedTotal,
+      gainOk,
+      ...coverage,
+      seqs: result.selected.map((item) => item.seq),
+      tools: result.selected.map((item) => item.toolName),
+    }
+    if (mode === 'on' && gainOk) {
+      const applied = applyPrunings(session, result.selected)
+      row.applied = applied.pruned.length
+      row.failed = applied.failed
+      row.savedTokens = applied.savedTokens
+    } else if (mode === 'on' && result.selected.length > 0) {
+      row.skipped = 'gain'
+    }
+    appendToolPruneLog(row)
+  }
 
   /**
    * 压力触发的自动压缩可以被暂缓（这就是那一次否决权）；溢出触发的不拦，那是救命。

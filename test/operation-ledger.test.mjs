@@ -38,9 +38,9 @@ test('抽文件/命令/失败/产物，按优先级排列', () => {
   assert.match(ledger.text, /失败：.*ERR_MODULE_NOT_FOUND/)
   assert.match(ledger.text, /产物：.*out\.tgz/)
   assert.match(ledger.text, /文件：.*app\.js/)
-  assert.match(ledger.text, /命令：.*node --test/)
+  assert.match(ledger.text, /命令：.*node ×2/)
   assert.equal(ledger.stats.files, 1)
-  assert.equal(ledger.stats.commands, 2)
+  assert.equal(ledger.stats.commands, 1)
   assert.equal(ledger.stats.failures, 1)
   assert.equal(ledger.stats.artifacts, 1)
   assert.ok(ledger.text.indexOf('失败：') < ledger.text.indexOf('文件：'))
@@ -56,7 +56,7 @@ test('相同命令合并计数，不重复成行', () => {
   ])
   const ledger = collectOperationLedger(prepared(events))
   assert.equal((ledger.text.match(/命令：/g) ?? []).length, 1)
-  assert.match(ledger.text, /node --test ×2/)
+  assert.match(ledger.text, /node ×2/)
 })
 
 test('没有工具调用时为空；读文件不算改过', () => {
@@ -81,7 +81,8 @@ test('命令里的密钥被脱敏', () => {
   ])
   const ledger = collectOperationLedger(prepared(events))
   assert.doesNotMatch(ledger.text, /abc123/)
-  assert.match(ledger.text, /--token \*\*\*/)
+  assert.match(ledger.text, /命令：curl ×1/)
+  assert.doesNotMatch(ledger.text, /--token/)
 })
 
 test('超预算按优先级截断，不超行数/字符', () => {

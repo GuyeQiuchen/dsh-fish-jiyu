@@ -55,17 +55,17 @@ vcc 会把历史压成「检查点正文」，而检查点自己又进下一轮�
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `thresholdRatio` | 0.35（包自带 bundle 与 `DEFAULT_THRESHOLD` 一致） | 上下文压力到窗口多少比例时触发压缩 |
+| `thresholdRatio` | 0.5（包自带 bundle 与 `DEFAULT_THRESHOLD` 一致；2026-12-01 从小切验证后调高） | 上下文压力到窗口多少比例时触发压缩 |
 | `retainTurns` | 1 | 保留最近几轮原文 |
 | `retainTokens` | 16384 | 保留区 token 上限 |
 
-投影本身的常数在 `index.js` 顶部：`DEFAULT_THRESHOLD`（读不到 `thresholdRatio` 时的兜底，0.35）、`TARGET_SHARE`（目标取触发线的几成，0.5）、`SHRINK_KEEP`（相对上游产物至少压掉一成五）、`NEAR_TEXT_TOKENS` / `NEAR_USER_TOKENS`（近段逐条渲染的放宽尺度，2048/4096）、`DEFAULT_NEAR_BLOCKS`、`DEFAULT_MID_MAX`、`DEFAULT_FAR_WORDS`。
+投影本身的常数在 `index.js` 顶部：`DEFAULT_THRESHOLD`（读不到 `thresholdRatio` 时的兜底，0.5）、`TARGET_SHARE`（目标取触发线的几成，0.5）、`SHRINK_KEEP`（相对上游产物至少压掉一成五）、`NEAR_TEXT_TOKENS` / `NEAR_USER_TOKENS`（近段逐条渲染的放宽尺度，2048/4096）、`DEFAULT_NEAR_BLOCKS`、`DEFAULT_MID_MAX`、`DEFAULT_FAR_WORDS`。
 
 ## 冻结与 KEEP（2026-11-18）
 
 这两条是读过 billion-context 的设计后加的，对应它论文里「只压增量、前缀永不失效」和「摘要工艺 KEEP/DROP」两节。
 
-**冻结。** 投影时会先扫一遍输入条目里已有的块行（`[块 seq a-b …]` 这种），按起始 seq 建索引；生成中段/远段时，同一块如果已经有行、且区间对得上，就直接沿用那一行的原文，不重新生成。理由是缓存：窗口前缀是逐字节比对的，同一块每轮重新措辞，整段前缀就作废，服务端要整窗重算。测试里有一条「同一块重投影后逐字节不变」，21 块 0 块被改写。
+**冻结。** 投影时会先扫一遍输入条目里已有的块行（`[块 seq a-b …]` 这种），按起始 seq 建索引；生成中段/远段时，同一块如果已经有行、且区间对得上，就直接沿用那一行的原文，不重新生成。理由是缓存：窗口前缀是逐字节比对的，同一块每轮重新措辞，整段前缀就作废，服务端要整窗重算。当时实测「同一块重投影后逐字节不变」，21 块 0 块被改写；当前没有单独的 freeze 测试文件，行为由投影主路径覆盖。
 
 边界：块边界变了（新消息改变了切块）才会重新生成；旧检查点被折成指针行那一步不参与冻结，因为指针文本只由 seq 决定，本身稳定。
 
@@ -79,7 +79,7 @@ vcc 会把历史压成「检查点正文」，而检查点自己又进下一轮�
 
 它不调模型、不算向量：`blockKeywords` 已有的中文 n-gram 直接拿来比对，零额外开销。代价是只认字面——换个说法就认不出来，真正的语义相关性还是得靠 embedding，等有模型再换这一层。
 
-测试：`test/relevance.mjs` 四条（无话题退回关键词档、中两个词提档、只中一个不提、近段不受影响）。`tierOf` 多了第五个参数 `queryWords`，不传就是老行为。
+当前没有独立的相关性测试文件；这条行为由投影主路径覆盖。`tierOf` 多了第五个参数 `queryWords`，不传就是老行为。
 
 ## 决策报告：jiyu_inspect（2026-11-18）
 
@@ -107,13 +107,13 @@ AI 也可以用 `jiyu_inspect` 工具拿同一份数据，两条路读同一个�
 
 **加载诊断（2026-11-21 修）**：`markAlive()` 与 `recordLoadError()` 用了 `writeFileSync`、`path`、`homedir`，但从来没 import。异常被 catch 吞掉，`loaded.txt` 和 `load-error.txt` 一个都没生成，等于这段自检从写出来那天起就是死的。外部评估读代码时发现，补了三行 import，现在 `loaded.txt` 会在模块加载时真的写出来。
 
-测试：`test/report.mjs` 六条（结构、文本、截断、落盘与历史、旧格式兼容、无报告返回 null）。
+报告结构、文本、截断、落盘与历史、旧格式兼容由 `test/report-ledger.test.mjs` 覆盖。
 
 ## 边界与已知限制
 
 - 引擎内核源自 dsh-compaction-vcc（MIT），现由本包接管：`lib/engine/` 与 `lib/compiler/`；宿主接口集中在 `lib/host.js`，宿主换版只改这一处。
-- 与 vcc、fold、basic 四选一：同一个 `ctx.compaction` 只能有一个实现。本包的 bundle patch 会关掉 `compaction-fold` 与 `compaction-basic`；旧 profile 里若还开着 `compaction-vcc`，`install.sh` / `install.ps1` 会顺手关掉它。
-- 只在本机（DSH 2.36 + vcc 0.7.4）验证过；换机器、换模型窗口不受影响，但阈值要按窗口比例配。
+- 与 fold、basic 等压缩后端互斥：同一个 `ctx.compaction` 只能有一个实现。本包的 bundle patch 会关掉 `compaction-fold` 与 `compaction-basic`；vcc 是历史上游，已不在本包链路里。
+- 早期在本机（DSH 2.36 + vcc 0.7.4）验证过；vcc 0.7.4 已不在当前链路，换机器或模型窗口时阈值仍按窗口比例配。
 - 中段事实行由规则抽取，不做模型改写：它负责导航，不负责复述；要细节就按 seq 取原文。
 - 短寒暄没有可检索的词，远段不保证能取回；重要的小事请让它落到文件或记忆页里。
 - 操作账本按工具名/参数规则抽：`bash` 里用重定向改文件不会算进「文件」，复杂参数也可能漏；它只负责指路，不保证覆盖全部操作。
@@ -127,16 +127,17 @@ AI 也可以用 `jiyu_inspect` 工具拿同一份数据，两条路读同一个�
 ## 文件
 
 ```
-index.js             引擎类（继承 vcc，覆写 compile）
+index.js             引擎类（继承 lib/engine/base.js 的引擎基类）
+lib/compiler/        编译器与投影（条目、词元、噪声、检查点）
 lib/linear.js        投影纯函数（分块、分档、关键词、索引、取回匹配）
-cordis.patch.yml     profile 补丁（关 vcc/fold，insert compaction-jiyu）
+cordis.patch.yml     profile 补丁（关 fold/basic，insert compaction-jiyu）
 locale/{zh,en}.json  插件市场条目文案（title / description / detail）
 docs/DETAIL.md       本文件
-test/acceptance.mjs   离线对照测试（真实会话日志 → 投影 → 取回率）
-test/calibrate.mjs   新管线离线校准（重编 → 三档投影，打印数字）
-test/session.mjs     会话日志解码（zstd 多帧）
+test/operation-ledger.test.mjs  操作账本测试
+test/report-ledger.test.mjs     报告与账本渲染测试
+test/tool-prune.test.mjs        小切候选、预算与替换测试
 install.ps1          装进 profile（带时间戳备份）
-uninstall.ps1        回滚到 vcc
+uninstall.ps1        回滚到安装前配置；无可用引擎时回退 basic
 ```
 
 
@@ -149,7 +150,7 @@ uninstall.ps1        回滚到 vcc
 | 本机等效 | 393,216 / 0.35 | 68,812 | 165,323 → 65,286 | 1,511 / 103 / 46 |
 | 上游默认 | 65,536 / 0.35 | 11,468 | 165,323 → 10,777 | 336 / 246 / 68 |
 
-脚本：`test/calibrate.mjs <会话目录名>`，上限和阈值用环境变量 `JIYU_CAP` / `JIYU_THRESHOLD` 覆盖，遮蔽区间用 `JIYU_SEQ_LO` / `JIYU_SEQ_HI`。
+以上为历史验证数字；对应的 `test/calibrate.mjs` 已不在当前 `test/` 中。
 
 ## 验证（2026-11-18，新管线，真实会话日志）
 
@@ -158,9 +159,9 @@ uninstall.ps1        回滚到 vcc
 | 49a4ede8（鲶鱼整段） | 3,521 | 370 | 165,323 → 30,984（18.7%） | 329 / 224 / 93（138 块带「结果」） | 2,427 字（vcc 默认 733 字） |
 | a5245fd2（本会话全量） | 1,363 | 43 | 145,050 → 30,579 | 全部在近段（预算够，不强行压） | 2,305 字（vcc 默认 937 字） |
 
-脚本：`test/calibrate.mjs <会话目录名>`，区间用 `JIYU_SEQ_LO` / `JIYU_SEQ_HI` 环境变量。
+以上为历史验证数字；对应的 `test/calibrate.mjs` / `test/acceptance.mjs` 已不在当前 `test/` 中。
 
-旧管线的对照数字（2026-11-17，那时是压 vcc 的产物，见 `test/acceptance.mjs`）：
+旧管线的对照数字（2026-11-17，那时是压 vcc 的产物）：
 
 | 会话 | 节点 | 块 | token | 近 / 中 / 远 | 远段关键词取回 |
 | --- | --- | --- | --- | --- | --- |
@@ -187,13 +188,13 @@ uninstall.ps1        回滚到 vcc
 
 **模块化。** 删掉 `lib/recall.js`、`tool.js` 里 `registerRecallTools` 那一行 import 和调用，工具就没了；引擎那半不受影响。
 
-**测试。** `node --test test/recall.mjs`：正文抽取（含工具调用）、区间取回、分页 offset、块 → 折叠集合。实测（2026-11-22）：`jiyu_search("阈值")` 命中 5 条，`jiyu_recall(3550, 3550)` 读回「把他的压缩阈值改到0.35，根据压缩之后再给我结果」。
+**测试。** 取回工具目前没有独立测试文件；实测（2026-11-22）：`jiyu_search("阈值")` 命中 5 条，`jiyu_recall(3550, 3550)` 读回「把他的压缩阈值改到0.35，根据压缩之后再给我结果」。
 
 ## 安装 / 卸载
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1    # 装进 desktop profile（重启 DSH 生效）
-powershell -ExecutionPolicy Bypass -File .\uninstall.ps1  # 回滚到 vcc
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1  # 回滚到安装前配置
 ```
 
 脚本先备份 `package.json` 与 `cordis.patch.yml`（带时间戳），只做幂等修改。
