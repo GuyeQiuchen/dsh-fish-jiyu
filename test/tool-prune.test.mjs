@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Session, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { resolveConfig } from '../lib/engine/base.js'
+import { FishLinearEngine } from '../index.js'
 import {
   TOOL_PRUNE_DEFAULTS,
   applyPrunings,
@@ -94,13 +95,44 @@ test('只切成功、明确 exit 0、允许工具且超过阈值的工具结果'
   assert.ok(out[0].saved > 0)
 })
 
+test('exitCode 为 null 或 unknown/cancelled 时不切', () => {
+  const events = [
+    { type: 'assistant/message', data: assistantCall('c1').data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(2, 'x'.repeat(12000), { exitCode: null }).data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall('c2').data, opts: { surfaceOp: 'append' } },
+    {
+      type: 'tool/result',
+      data: {
+        ...toolResult(4, 'x'.repeat(12000), { toolCallId: 'c2', exitCode: 0 }).data,
+        meta: { 'dsh-go/companion-result': { result: 'cancelled', exitCode: 0 } },
+      },
+      opts: { surfaceOp: 'append' },
+    },
+  ]
+  const session = makeSession(events)
+  assert.deepEqual(collectTurnToolResults(session, 1), [])
+})
+
 test('工具白名单支持前缀，保护名单和未知前缀不切', () => {
   assert.equal(isPrunableTool('bash'), true)
+  assert.equal(isPrunableTool('pwsh'), true)
   assert.equal(isPrunableTool('mcp__phone__screen'), true)
   assert.equal(isPrunableTool('mcp__phone__tap'), false)
   assert.equal(isPrunableTool('write'), false)
   assert.equal(isPrunableTool('mem_status'), false)
   assert.equal(isPrunableTool('custom_tool'), false)
+})
+
+test('pwsh 的大输出也会进小切候选', () => {
+  const events = [
+    { type: 'user/message', data: userMessage().data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall('c1', 'pwsh', 'Get-ChildItem -Recurse').data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(3, 'x'.repeat(12000), { toolCallId: 'c1' }).data, opts: { surfaceOp: 'append' } },
+  ]
+  const out = collectTurnToolResults(makeSession(events), 1)
+  assert.equal(out.length, 1)
+  assert.equal(out[0].toolName, 'pwsh')
+  assert.equal(out[0].exitCode, 0)
 })
 
 test('未知 exitCode 的 bash 不切；非 bash 允许由 isError 判断', () => {
@@ -116,20 +148,29 @@ test('未知 exitCode 的 bash 不切；非 bash 允许由 isError 判断', () =
   assert.equal(out[0].toolName, 'web_fetch')
 })
 
-test('bash 的读证据命令不切；跑脚本/网络的大输出才切', () => {
-  const events = [
+test('读文件类（sed/cat/grep）：大结果 3,000 起切，小结果不切', () => {
+  // 2026-12-06（主人定）：读文件类不再整体保护。理由：我读代码基本走 sed/grep，
+  // 结果即便留在上下文里，下一轮也会重新读盘上的文件，留着不构成记忆、只占窗口。
+  const big = [
     { type: 'assistant/message', data: assistantCall('c1', 'bash', 'cat big.log').data, opts: { surfaceOp: 'append' } },
     { type: 'tool/result', data: toolResult(2, 'x'.repeat(12000), { toolCallId: 'c1' }).data, opts: { surfaceOp: 'append' } },
   ]
-  const session = makeSession(events)
-  assert.deepEqual(collectTurnToolResults(session, 1), [])
+  assert.deepEqual(collectTurnToolResults(makeSession(big), 1).map((item) => item.seq), [2])
 
-  const readEvents = [
+  const grepBig = [
     { type: 'assistant/message', data: assistantCall('c2', 'bash', 'grep -R foo .').data, opts: { surfaceOp: 'append' } },
     { type: 'tool/result', data: toolResult(4, 'y'.repeat(12000), { toolCallId: 'c2' }).data, opts: { surfaceOp: 'append' } },
   ]
-  const readSession = makeSession(readEvents)
-  assert.deepEqual(collectTurnToolResults(readSession, 1), [])
+  const cut = collectTurnToolResults(makeSession(grepBig), 1)
+  assert.deepEqual(cut.map((item) => item.seq), [2])
+  assert.equal(cut[0].commandClass, 'file')
+
+  // 3,000 以下不切（普通 bash 门槛 1,500 会切，这一档刻意更高）
+  const small = [
+    { type: 'assistant/message', data: assistantCall('c3', 'bash', "sed -n '1,60p' a.js").data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(6, 'z'.repeat(2400), { toolCallId: 'c3' }).data, opts: { surfaceOp: 'append' } },
+  ]
+  assert.deepEqual(collectTurnToolResults(makeSession(small), 1), [])
 })
 
 test('指针只留工具、大小、seq 和取回入口，不写命令与内容', () => {
@@ -196,6 +237,20 @@ test('引擎配置接受 toolPrune 键，并保留查询门槛/旧屏开关', ()
   assert.equal(prune.staleScreens, false)
 })
 
+test('toolPrune 配置错误只关小切，不拒绝引擎配置', () => {
+  const checked = FishLinearEngine.Config['~standard'].validate({
+    toolPrune: { mode: true, staleScreens: 'on', bashQueryMinTokens: 0 },
+  })
+  assert.equal(checked.issues, undefined)
+
+  const prune = resolveToolPruneConfig({ mode: 'ON', tools: [], staleScreens: 'on' })
+  assert.equal(prune.mode, 'off')
+  assert.equal(isPrunableTool('bash', prune), false)
+  // 2026-12-06：默认改为 on（跟随 TOOL_PRUNE_DEFAULTS.mode）；null/空配置不再是 off。
+  assert.equal(resolveToolPruneConfig(null).mode, 'on')
+  assert.equal(toolPruneGainOk({ savedTotal: 1, tailTokens: 1_000_000, prefixShare: 0 }, { minSaved: 'abc' }), false)
+})
+
 
 test('给回合范围时只扫本回合，结果与全量扫描一致', () => {
   const events = [userMessage(), assistantCall(), toolResult(3, 'x'.repeat(12000))]
@@ -228,9 +283,9 @@ test('收益门槛：省得太少或切点太靠前时整轮不切', () => {
 })
 
 
-test('bash 分段：读证据保护，查询命令用更低阈值，普通脚本仍按 1500', () => {
-  assert.equal(classifyBashCommand('grep -R foo .'), 'read')
-  assert.equal(classifyBashCommand("sed -n '1,20p' a.js"), 'read')
+test('bash 分段：读文件类走 3000 档，查询命令更低阈值，普通脚本仍按 1500', () => {
+  assert.equal(classifyBashCommand('grep -R foo .'), 'file')
+  assert.equal(classifyBashCommand("sed -n '1,20p' a.js"), 'file')
   assert.equal(classifyBashCommand('gh api repos/a/b'), 'query')
   assert.equal(classifyBashCommand("cd /tmp && python3 - <<'PY'\nprint(1)\nPY"), 'query')
   assert.equal(classifyBashCommand('bash build.sh'), 'run')
@@ -271,6 +326,9 @@ test('旧屏过期：当前回合读到新屏时，更早的屏幕即使不大�
   assert.equal(stale.some((item) => item.seq === 4), false)
   // 当前回合没有读屏时不触发
   assert.deepEqual(collectStaleScreenResults(session, 3, { staleScreens: true }), [])
+  // 旧屏通道也必须遵守工具白名单 / 保护名单
+  assert.deepEqual(collectStaleScreenResults(session, 2, { staleScreens: true, tools: [] }), [])
+  assert.deepEqual(collectStaleScreenResults(session, 2, { staleScreens: true, protectedTools: ['mcp__phone__screen'] }), [])
 })
 
 
@@ -326,6 +384,49 @@ function makeTurnSession() {
   session.append('step/end', { turn: 1, step: 1 })
   return session
 }
+
+test('同一 turn 二次 turn-stopping 不被跳过；turn/end 清理起点', () => {
+  const session = makeTurnSession()
+  const engine = Object.create(FishLinearEngine.prototype)
+  engine.toolPruneConfig = resolveToolPruneConfig({ mode: 'shadow' })
+  engine._toolPruneTurnStart = new Map()
+  const calls = []
+  engine._runToolPruneTurn = (...args) => calls.push(args)
+  const handlers = {}
+  const ctx = {
+    effect(fn) { fn() },
+    on(name, fn) { handlers[name] = fn; return () => {} },
+  }
+  engine._installToolPrune(ctx)
+  handlers['session/event'](session, { type: 'turn/start', seq: 1 })
+  const payload = { agent: { session }, turn: 1 }
+  handlers['agent/turn-stopping'](payload)
+  assert.equal(calls.length, 1)
+
+  session.append('assistant/message', assistantCall('c2').data, { surfaceOp: 'append' })
+  session.append('tool/result', toolResult(99, 'y'.repeat(12000), { toolCallId: 'c2' }).data, { surfaceOp: 'append' })
+  handlers['agent/turn-stopping'](payload)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1][2].fromSeq, 1)
+
+  handlers['session/event'](session, { type: 'turn/end' })
+  assert.equal(engine._toolPruneTurnStart.has('s'), false)
+})
+
+test('同一 turn 第二次收尾只处理新增结果，不重复切已替换的 seq', () => {
+  const session = makeSession([
+    assistantCall('c1'),
+    toolResult(2, 'x'.repeat(12000)),
+  ])
+  const first = selectTurnPrunings(session, 1)
+  assert.deepEqual(first.selected.map((item) => item.seq), [2])
+  assert.equal(applyPrunings(session, first.selected).pruned.length, 1)
+
+  session.append('assistant/message', assistantCall('c2').data, { surfaceOp: 'append' })
+  session.append('tool/result', toolResult(4, 'y'.repeat(12000), { toolCallId: 'c2' }).data, { surfaceOp: 'append' })
+  const second = selectTurnPrunings(session, 1)
+  assert.deepEqual(second.selected.map((item) => item.seq), [5])
+})
 
 function validateSession(session) {
   restoreReleasedV4Artifact({

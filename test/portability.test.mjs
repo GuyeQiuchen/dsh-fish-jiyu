@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 
 const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -42,7 +42,7 @@ test('引擎 import 失败时：写出 load-error.txt 且照样抛出', () => {
     })
     unlinkSync(path.join(root, 'lib/engine/base.js'))
     const script = `
-      try { await import(${JSON.stringify(path.join(root, 'index.js'))}) ; console.log('NO-THROW') }
+      try { await import(${JSON.stringify(pathToFileURL(path.join(root, 'index.js')).href)}) ; console.log('NO-THROW') }
       catch (error) { console.log('THREW') }
     `
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {

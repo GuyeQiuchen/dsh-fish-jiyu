@@ -19,6 +19,16 @@
       thresholdRatio: 0.5
       retainTurns: 1
       retainTokens: 16384
+      # 2026-12-06（发版定稿）：H（边界交接卡）默认关闭。
+      # 它要调一次模型挑句子，属于压缩关键路径上的一步，实测增加约 1 秒压缩延迟。
+      # 想开就把下面整段写进你的 profile patch（见 README「H 边界交接卡」一节）：
+      #   handoff:
+      #     mode: on
+      #     maxTokens: 1000
+      #     provider: <你的 provider>   # 留空 = 不猜模型，直接跳过
+      #     model: <你的 model>
+      handoff:
+        mode: off
   # 暂缓工具单独一个 entry：宿主只给声明过的
   # 插件注入 tools，塞进引擎类里拿不到。删掉这一行 = 没有 jiyu_hold，
   # 引擎那半的暂缓判断仍能工作，只是没人能调。

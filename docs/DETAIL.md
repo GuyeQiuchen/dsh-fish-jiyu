@@ -137,7 +137,7 @@ test/operation-ledger.test.mjs  操作账本测试
 test/report-ledger.test.mjs     报告与账本渲染测试
 test/tool-prune.test.mjs        小切候选、预算与替换测试
 install.ps1          装进 profile（带时间戳备份）
-uninstall.ps1        回滚到安装前配置；无可用引擎时回退 basic
+uninstall.ps1        回滚到安装前配置（basic 兜底与 local-packages 清理见 uninstall.sh）
 ```
 
 
@@ -178,7 +178,7 @@ uninstall.ps1        回滚到安装前配置；无可用引擎时回退 basic
 
 | 工具 | 做什么 | 边界 |
 | --- | --- | --- |
-| `jiyu_search(query, limit, all)` | 按词在事件正文里搜（用户话、助手话、工具调用与结果都算），返回 `seq` + 摘录，标注「已折叠 / 在窗口内」 | 字面匹配，不做同义词；`all: true` 时连没被折叠的也搜 |
+| `jiyu_search(query, limit, all)` | 按词在事件正文里搜（用户话、助手话、工具调用与结果都算），返回 `seq` + 摘录，标注「已折叠 / 在窗口内」 | 字面匹配，不做同义词；默认就搜全部事件，`all` 只切换「已折叠 / 在窗口内」的标注口径 |
 | `jiyu_recall(from, to, offset, maxChars)` | 按 `seq` 区间读回原文，默认 6000 字一页，页尾给下一个 `offset` | 只读，不改 surface；分页是为了不撞工具结果截断 |
 | `jiyu_blocks(tier, limit)` | 读最近一次压缩报告，列块：档位、`seq` 区间、分档理由 | 只读报告，没有报告就说没有 |
 

@@ -196,3 +196,25 @@ test('分档：最近的块是近段', () => {
   const [block] = assignBlocks([node(1, 'user', '甲')])
   assert.equal(tierOf(0, 1, 3, block, []), 0)
 })
+
+test('时间戳：每个回合一行 [MM-DD HH:mm]，正文不含时间戳', () => {
+  const nodes = [
+    node(1, 'user', '甲'),
+    node(2, 'assistant', '乙'),
+    node(3, 'assistant', '丙'),
+    node(4, 'user', '丁'),
+  ]
+  const blocks = assignBlocks(nodes)
+  const entries = nodes.map((item) => ({ seq: item.seq, text: item.text, kind: 'text' }))
+  const result = projectRegion({ entries, blocks, targetTokens: 10000, estimate: (text) => text.length })
+  // 时间戳是独立一行（正文逐字不变，重投影才稳）
+  const stamps = result.entries.filter((entry) => /^\[\d{2}-\d{2} \d{2}:\d{2}\]$/.test(String(entry.text)))
+  assert.equal(stamps.length, 2)
+  const first = result.entries.find((entry) => entry.seq === 1 && String(entry.text) === '甲')
+  const second = result.entries.find((entry) => entry.seq === 2)
+  assert.equal(String(first.text), '甲')
+  assert.equal(String(second.text), '乙')
+  // 时间戳行紧贴在块首条之前
+  const idx = result.entries.findIndex((entry) => /^\[\d{2}-\d{2} \d{2}:\d{2}\]$/.test(String(entry.text)))
+  assert.equal(Number(result.entries[idx + 1].seq), 1)
+})

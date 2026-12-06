@@ -141,13 +141,19 @@ test('patch 结构坏了：不装、退出码非 0、文件还原', () => {
   }
 })
 
-test('--verify-only 能看出符号链接', () => {
+test('--verify-only 能看出符号链接', (t) => {
   const { home, dir } = makeHome()
   try {
     run(home)
     const target = path.join(dir, 'node_modules', 'dsh-fish-jiyu')
     rmSync(target, { recursive: true, force: true })
-    symlinkSync(path.join(HERE), target)
+    try {
+      symlinkSync(path.join(HERE), target)
+    } catch (err) {
+      // Windows 未开开发者模式/非管理员时建符号链接会 EPERM——属环境限制，跳过而非失败。
+      if (err.code === 'EPERM' || err.code === 'EACCES') { t.skip('无创建符号链接权限（Windows 需开发者模式）'); return }
+      throw err
+    }
     assert.throws(() => run(home, ['--verify-only']), (error) => {
       assert.match(String(error.stdout), /符号链接/)
       return error.status !== 0

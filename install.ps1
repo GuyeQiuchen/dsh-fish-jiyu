@@ -83,7 +83,13 @@ $bundles = @($pkg.dsh.profile.bundles)
 if ($bundles -notcontains 'dsh-fish-jiyu') {
   $idx = [array]::IndexOf($bundles, 'dsh-compaction-vcc')
   if ($idx -lt 0) { $bundles += 'dsh-fish-jiyu' }
-  else { $bundles = $bundles[0..$idx] + 'dsh-fish-jiyu' + $bundles[($idx + 1)..($bundles.Count - 1)] }
+  else {
+    # Insert after vcc via List.Insert. The old slice ($idx+1)..($Count-1) is a
+    # descending range when vcc is the last element, which duplicated vcc.
+    $list = [System.Collections.Generic.List[object]]::new($bundles)
+    $list.Insert($idx + 1, 'dsh-fish-jiyu')
+    $bundles = $list.ToArray()
+  }
   $pkg.dsh.profile.bundles = $bundles
   Write-Host "bundle: dsh-fish-jiyu added after dsh-compaction-vcc"
 }
@@ -96,7 +102,11 @@ if ($bundles -notcontains 'dsh-fish-jiyu') {
 if (Test-Path $patchPath) {
   $patch = [System.IO.File]::ReadAllText($patchPath, [System.Text.Encoding]::UTF8)
   if ($patch.Length -lt 100) { throw "cordis.patch.yml looks empty ($($patch.Length) chars); aborting" }
-  $patch = $patch -replace "(?m)^- id: compaction-vcc\r?\n  disabled: false", "- id: compaction-vcc`n  disabled: true"
+  # Flip an explicit disabled: false, and insert disabled: true when the vcc row
+  # has no disabled field (default-enabled). The old regex only matched the
+  # explicit-false form, leaving a default-enabled vcc running alongside jiyu.
+  $patch = $patch -replace "(?m)^(- id: compaction-vcc\r?\n  disabled: )false", '${1}true'
+  $patch = $patch -replace "(?m)^(- id: compaction-vcc)(\r?\n)(?!  disabled:)", '${1}${2}  disabled: true${2}'
   [System.IO.File]::WriteAllText($patchPath, $patch, (New-Object System.Text.UTF8Encoding($false)))
   Write-Host "patch: existing vcc row disabled (jiyu row comes from the bundle)"
 } else {
@@ -107,4 +117,4 @@ if (Test-Path $patchPath) {
 # next time any plugin is installed. Keep the copy authoritative afterwards.
 Write-Host ""
 Write-Host "done. Restart DSH to apply."
-Write-Host "If you install other plugins later, run sync-to-profile.ps1 (or re-run this script) so this package stays a real directory."
+Write-Host "If you install other plugins later, re-run this script so this package stays a real directory."

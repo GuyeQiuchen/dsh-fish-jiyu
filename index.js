@@ -24,6 +24,7 @@ import {
 import { makeReport, writeReport } from './lib/report.js'
 // —— 操作账本：只记本次压缩里做了什么，不继承、不判断重要性。
 import { collectOperationLedger, prependEntry } from './lib/operation-ledger.js'
+import { buildDialoguePool, generateCard, normalizeConfig, extractCard, estimateTokens as estimateHandoffTokens } from './lib/handoff.js'
 // —— 回合收尾工具小切（默认 off；shadow 只算不写）。
 import { applyPrunings, resolveToolPruneConfig, selectTurnPrunings, toolPruneGainOk } from './lib/tool-prune.js'
 // —— 暂缓模块（可删）：工具入口在 tool.js；这里只用状态判断。
@@ -222,6 +223,20 @@ function collectNodes(prepared, digests = new Map(), unknown = null) {
     // 只有 source.kind === 'user' 才是人真正打的字；time-context、runtime-context、
     // skill-catalog、tool-jobs、compact-checkpoint 这些是注入的，不当话题块。
     const isUser = type.includes('user') && kind === 'user'
+    // 旧检查点：正文默认不进投影（会被 pointerize 折成指针），但里面的 HANDOFF 卡片要捞出来，
+    // 否则上一次注入的卡片永远读不到，C3 降级就不存在。
+    if (kind === 'compact-checkpoint') {
+      let card = ''
+      try {
+        card = extractCard(textOf(prepared.session.deriveEventMessage(event)))
+      } catch {
+        card = ''
+      }
+      if (card !== '') {
+        out.push({ seq: Number(seq), role: 'other', text: card, time: event?.time })
+        continue
+      }
+    }
     const isAssistant = type.includes('assistant')
     let text = ''
     if (isUser || isAssistant) {
@@ -267,7 +282,7 @@ function collectCompileNodes(prepared) {
     } catch {
       message = null
     }
-    out.push({ seq: Number(seq), message })
+    out.push({ seq: Number(seq), message, sourceKind: String(event?.data?.source?.kind ?? ''), turn: Number(event?.data?.turn ?? 0) })
   }
   return out
 }
@@ -348,7 +363,6 @@ export class FishLinearEngine extends DefaultEngine {
     super(ctx, config)
     // 小切是附加功能：任何配置/监听失败都退回 off，绝不能连累鲫鱼启动。
     this.toolPruneConfig = { mode: 'off' }
-    this._toolPruneLastTurn = new Map()
     this._toolPruneTurnStart = new Map()
     try {
       this.toolPruneConfig = resolveToolPruneConfig(config?.toolPrune ?? {})
@@ -374,9 +388,14 @@ export class FishLinearEngine extends DefaultEngine {
     ctx.effect(() => {
       const rememberTurnStart = ctx.on('session/event', (session, event) => {
         try {
-          if (event?.type !== 'turn/start') return
           const id = String(session?.id ?? '')
-          if (id !== '') this._toolPruneTurnStart.set(id, event.seq)
+          if (id === '') return
+          if (event?.type === 'turn/start') {
+            this._toolPruneTurnStart.set(id, event.seq)
+            return
+          }
+          // turn 以 error/abort 结束时不会再触发 turn-stopping，必须在这里清掉。
+          if (event?.type === 'turn/end') this._toolPruneTurnStart.delete(id)
         } catch {
           /* 记不下来最多这一轮不切 */
         }
@@ -391,11 +410,13 @@ export class FishLinearEngine extends DefaultEngine {
           const turn = Number(payload?.turn)
           if (session === undefined || session === null || !Number.isInteger(turn)) return
           const id = String(session.id ?? '')
-          if (id === '' || this._toolPruneLastTurn.get(id) === turn) return
-          this._toolPruneLastTurn.set(id, turn)
+          if (id === '') return
+          // 同一个 turn 可能因为 turn-stopping 期间收到新输入而再次触发；
+          // 不在 turn 号上提前去重。已经替换过的 seq 已不在 surface，collect 会自然排除，
+          // 第二次只处理后半段新增的结果。turnStart 留到 turn/end 再清。
           const fromSeq = this._toolPruneTurnStart.get(id)
-          this._toolPruneTurnStart.delete(id)
-          const toSeq = Number(session.seq ?? 0) || undefined
+          const lastSeq = Number(session.seq ?? 0)
+          const toSeq = lastSeq > 0 ? lastSeq - 1 : undefined
           this._runToolPruneTurn(session, turn, { fromSeq, toSeq })
         } catch (error) {
           try {
@@ -509,9 +530,18 @@ export class FishLinearEngine extends DefaultEngine {
       const generous = compileNodes(nodes, { ...this.config, maxTokens: cap }, budget)
       const baseTokens = Number(base?.stats?.tokens ?? 0)
       const generousTokens = Number(generous?.stats?.tokens ?? 0)
-      // 目标挂在「触发线」上，而不是检查点上限上：上限的一半比触发线还高，
-      // 压完人还在触发线上头，会反复压。取触发线的一半，压完才落回线下。
-      // 触发线 = 上限 × thresholdRatio（本机上限就是窗口，所以等于窗口 × 阈值）。
+      // target = 这次压缩想压到多少个 token（投影的预算上限）。
+      //
+      // 基准用「上限 × 阈值」，不是「窗口 × 阈值」——这两个数不同源，别混：
+      //   要不要压   base.js:273  thresholdTokens = contextWindow × thresholdRatio
+      //              本机 1M × 0.5 = 500k，超了才触发压缩
+      //   压到多小   本行        triggerTokens   = checkpointCap × thresholdRatio
+      //              本机 393,216 × 0.5 = 196,608，再乘 TARGET_SHARE 得 target 98,304
+      // 默认配置 cap == 窗口时两者等价；本机 cap(393,216) < 窗口(1M)，
+      // 所以 target 比「按窗口算」小（98,304 而非约 25 万）→ 压得更紧，不是 bug。
+      //
+      // 为什么挂在阈值而不是上限上：上限的一半可能还高于触发线，压完仍在线上面，
+      // 会反复压。取阈值的一半，压完才落回线下。
       const threshold = clampRatio(Number(this.config?.thresholdRatio ?? DEFAULT_THRESHOLD))
       const triggerTokens = cap * threshold
       const targetTokens = Math.max(
@@ -549,7 +579,61 @@ export class FishLinearEngine extends DefaultEngine {
       const entries = prependEntry(withAlert, ledgerText, Number(prepared?.shadowedSeqs?.[0] ?? 0), 'ledger')
       const ledgerTokens = ledgerText === '' ? 0 : estimateTokens(ledgerText)
       const alertTokens = alertText === '' ? 0 : estimateTokens(alertText)
-      const after = projected.stats.tokens + ledgerTokens + alertTokens
+      // —— 边界 handoff（默认 off）：把本次被压区间的对话交给模型挑摘录，塞进新 checkpoint 末尾。
+      // 实测（30 次真实压缩，29 次）区间第一条就是上一次的 checkpoint，所以"被压区间"≈"上次留下的近段"。
+      // 只挑不改（每条必须是原文子串）；任何失败都退回"无 H"，不让压缩失败。
+      const handoffConfig = normalizeConfig(this.config?.handoff ?? {})
+      let handoffInfo = { status: 'skipped', reason: 'off' }
+      let entriesFinal = entries
+      let handoffTokens = 0
+      if (handoffConfig.mode !== 'off') {
+        try {
+          const pool = buildDialoguePool(collectCompileNodes(prepared))
+          const ctx = this.ctx
+          const llm = typeof ctx?.get === 'function' ? ctx.get('llm') : undefined
+          const shadowed = Array.isArray(prepared?.shadowedSeqs) ? prepared.shadowedSeqs : []
+          const out = await generateCard({
+            pool,
+            fromSeq: Number(shadowed[0] ?? 0),
+            toSeq: Number(shadowed[shadowed.length - 1] ?? 0),
+            targetTokens,
+            config: this.config?.handoff ?? {},
+            llm,
+            provider: String(this.config?.handoff?.provider ?? ''),
+            model: String(this.config?.handoff?.model ?? ''),
+            signal,
+          })
+          handoffInfo = { status: out.status, reason: out.reason ?? '', tokens: out.tokens ?? 0, dropped: out.dropped ?? 0, truncated: out.truncated === true }
+          // 诊断：失败时留一段模型原样输出（≤200 字），shadow 阶段靠它定位。
+          if (typeof out.raw === 'string' && out.raw !== '') handoffInfo.raw = out.raw
+          // 2026-12-05：no-picks 两次都拿不到正文，加三项诊断看是"没想完"还是"没说话"。
+          if (typeof out.elapsedMs === 'number') handoffInfo.elapsedMs = out.elapsedMs
+          if (typeof out.outChars === 'number') handoffInfo.outChars = out.outChars
+          if (out.aborted === true) handoffInfo.aborted = true
+          if (typeof out.stop === 'string' && out.stop !== '') handoffInfo.stop = out.stop
+          // 2026-12-05（审查 C1）：光看 status 分不清卡在预算还是池子，也看不到卡片质量。
+          handoffInfo.mode = handoffConfig.mode
+          handoffInfo.poolLines = pool.length
+          if (typeof out.message === 'string' && out.message !== '') handoffInfo.message = out.message
+          if (typeof out.picks === 'number') handoffInfo.picks = out.picks
+          if (typeof out.rows === 'number') handoffInfo.rows = out.rows
+          // shadow 不注入，但要把卡片正文留一份，否则"有没有出卡"之外什么都评不了。
+          if (handoffConfig.mode === 'shadow' && out.status === 'generated' && out.text !== '') {
+            handoffInfo.preview = String(out.text).slice(0, 500)
+          }
+          if (out.status === 'generated' && out.text !== '') {
+            handoffTokens = estimateHandoffTokens(out.text)
+            if (handoffConfig.mode === 'on') {
+              // 内容对应的是区间最新边界，seq 就该用最新那条；原来挂最旧的，统计会偏。
+              const anchorSeq = Number(shadowed[shadowed.length - 1] ?? shadowed[0] ?? 0)
+              entriesFinal = [...entries, { seq: anchorSeq, kind: 'handoff', text: out.text }]
+            }
+          }
+        } catch (error) {
+          handoffInfo = { status: 'error', reason: String(error?.message ?? error).slice(0, 120) }
+        }
+      }
+      const after = projected.stats.tokens + ledgerTokens + alertTokens + (handoffConfig.mode === 'on' ? handoffTokens : 0)
       // 压不掉还不如不压：交给父类结果，别硬投影出一个更大的检查点。
       if (baseTokens > 0 && after >= baseTokens * 0.98) {
         return { ...result, linear: { skipped: 'not-smaller', baseTokens, generousTokens, after } }
@@ -585,6 +669,7 @@ export class FishLinearEngine extends DefaultEngine {
           sessionEvents: maxSeq,
           blockTypes: Object.fromEntries(unknownTypes),
           ledger: ledger.rows.length === 0 ? null : ledger,
+          handoff: handoffInfo,
           // 旧字段保留为 null，兼容读 constraints 的旧读者。
           constraints: null,
           constraintTokens: 0,
@@ -592,7 +677,7 @@ export class FishLinearEngine extends DefaultEngine {
       )
       return {
         ...result,
-        entries,
+        entries: entriesFinal,
         capped: after > cap,
         stats: { ...base.stats, ...generous.stats, tokens: after, entries: entries.length },
         linear: {

@@ -1,8 +1,10 @@
 # dsh-fish-jiyu
 
-> English: Deterministic, zero-model context compaction for DeepSeek Harness. Recent turns stay verbatim, older turns become fact lines or keyword plus `seq` pointers, and folded text remains searchable and recallable.
+> English: Deterministic context projection for DeepSeek Harness — zero-model by default. Recent turns stay verbatim, older turns become fact lines or keyword plus `seq` pointers, and folded text remains searchable and recallable. The optional handoff layer makes one bounded model call per compaction (pick-only, verbatim quotes, fails open) and can be turned off with `handoff: { mode: off }`.
 
-> 聊得再久也找得回：不调模型，比模型压缩更省 token，三段式保留让内容过渡更平滑。
+> 聊得再久也找得回：**确定性投影，默认零模型**；手递层可选，一次挑选，失败即退回。三段式保留让内容过渡更平滑，比模型压缩更省 token。
+>
+> 手递层（`handoff`）每次压缩只做一件事：从上次留下的近段里挑几句**原话**带过边界，不摘要、不改写。不想让它调模型，把它关掉即可（`handoff: { mode: off }`），其余部分照旧。
 
 按时间远近把上下文投成三档：近段保原文，中段每块一行事实行，远段只剩关键词与 seq 指针。每轮从原始会话日志重新投影，不累积摘要链；被折叠的原文可用 `jiyu_search` / `jiyu_recall` / `jiyu_blocks` 按关键词或 seq 取回。
 
@@ -24,7 +26,7 @@
 
 - 设计取向（改代码先读）：[docs/ORIENTATION.md](docs/ORIENTATION.md)
 - 详细说明（做什么、怎么回取、限制、验证数据）：[docs/DETAIL.md](docs/DETAIL.md)
-- 测试：源码仓库 `npm test`（发布包不含 `test/`，跑测试请用源码仓库；当前全量 198 项）。
+- 测试：本包随附 `test/`，补齐宿主依赖后 `node --test test/*.test.mjs`（当前全量 250 项；无宿主包时部分用例自动跳过）。
 
 ## 取回原文
 
@@ -32,7 +34,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `jiyu_search(query, limit, all)` | 按关键词在被压缩的原文里搜，返回 `seq` 和摘录，并标注「已折叠 / 在窗口内」 |
+| `jiyu_search(query, limit, all)` | 按关键词在会话原文里搜（含已折叠与在窗口内的），返回 `seq` 和摘录，并标注「已折叠 / 在窗口内」 |
 | `jiyu_recall(from, to, offset, maxChars)` | 按 `seq` 区间读回原文，默认 6000 字一页，页尾给下一页的 `offset` |
 | `jiyu_blocks(tier, limit)` | 列最近一次压缩的块：档位、`seq` 区间、分档理由 |
 
@@ -57,6 +59,37 @@
 
 旧约束区已停用，代码留在 `lib/constraints.js` 只作回退对照，生产不再生成。
 
+## H 边界交接卡（默认关闭）
+
+每次压缩把即将折掉的近段原文交给模型，让它挑出最要紧的几句原话，写成交接卡放进新检查点。
+卡片的生命周期是：生成时 `age=0` → 下一次压缩整张降成 `age=1` 的事实行 → 再下一次按普通旧块折叠。
+
+**默认关闭，要手动打开。** 原因是它需要在压缩路径上调用一次模型：
+
+```yaml
+# 写进你的 profile patch（例如 profiles/web/cordis.patch.yml）的 fish-jiyu 引擎条目下
+- id: compaction-jiyu
+  config:
+    handoff:
+      mode: on            # off（默认）| shadow（只生成不注入）| on
+      maxTokens: 1000
+      ratio: 2            # 主人 : 我
+      temperature: 0
+      timeoutMs: 12000    # 超时就当没出卡，不拖住压缩
+      provider: deepseek-account   # 留空 = 不猜模型，直接跳过
+      model: deepseek-flash
+      reasoningEffort: off          # 抽取任务不需要思考，思考会吃掉输出额度
+```
+
+关掉就是 `mode: off`（或者整段不写，默认也是 off）。`shadow` 只在报告里留一份，不改进上下文，可以用来先看它挑得准不准。
+
+**优点**：由模型挑出这一段里最要紧的对话，压缩之后仍能认出「这一段发生过什么」——
+规则压缩只留事实行和关键词，读到的是骨架；卡片补的是当时的原话和口吻。
+
+**缺点**：多一次模型调用，压缩因此慢约 1 秒；
+挑不准时会注入一段没用的卡（`jiyu_inspect` 能看到 picks / rows 和失败原因）。
+模型超时或返回不成形时，按「没出卡」处理，压缩照常完成。
+
 ## 装
 
 ### npm（推荐）
@@ -65,7 +98,7 @@
 dsh plugin --profile web add dsh-fish-jiyu
 ```
 
-npm 上的版本是 `1.4.1`，对应本地源码。装完重启 DSH。
+当前源码版本是 `1.4.3`（正式版，2026-12-06）。这一版把 `1.4.2.neo.1` 的缺陷修复转正：Windows 安装链路、小切默认 on、pwsh 保护、关键词分档、自检路径、报告缺项，详见 `docs/CHANGES-1.4.3.md`。handoff 层已随包发出，仍按需自行开关。npm 上可能还是旧版，装之前先 `npm view dsh-fish-jiyu version` 确认。装完重启 DSH。
 
 ### 本地 tgz / 源码
 
@@ -100,6 +133,7 @@ npm 上的版本是 `1.4.1`，对应本地源码。装完重启 DSH。
 
 ## 变更
 
+- **1.4.2（2026-12-03）**：小切默认工具白名单新增 `pwsh`，桌面端的大输出不再因为只认 `bash` 而漏选。细节见 `docs/CHANGES-1.4.2.md`。
 - **1.4.1（2026-12-02）**：修复小切替换行写在 `turn/end` 之后导致会话被判损坏的问题；钩子改到 `agent/turn-stopping`，替换行在回合内落盘；默认仍 off。细节见 `docs/CHANGES-1.4.1.md`。
 - **1.4.0（2026-12-02）**：回合后工具小切（默认 off，影子/上线两档）；查询类 bash 门槛 800；阈值默认 0.35→0.5；操作账本按事件范围扫描、失败只认 `isError`、命令按可执行名聚合；文档清理。细节见 `docs/CHANGES-1.4.0.md`。
 - **1.3.0.neo（2026-11-30）**：约束区换成操作账本——检查点最前只记本次压缩的文件、命令、失败、产物，不再抽祈使句、不再跨压缩继承；报告加 `ledger` / `summary.ledgerTokens`，旧 `constraints` 保留 `null` 兼容。细节见 `docs/CHANGES-1.3.0.neo.md`。

@@ -19,7 +19,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rm
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
 
@@ -381,7 +381,10 @@ function verify({ profileDir, pkgPath, target, patchPath, quiet = false }) {
     // 临时 profile / 纯包管理场景没有宿主，跳过而不是误报。
     if (!existsSync(path.join(profileDir, 'node_modules', '@deepseek-ai'))) return '跳过（该 profile 没有宿主包）'
     const { execFileSync } = require('node:child_process')
-    const script = `await import(${JSON.stringify(path.join(target, 'lib/engine/base.js'))}); console.log('ok')`
+    // 2026-12-06 修（Windows）：裸路径当 ESM import 说明符会抛 ERR_UNSUPPORTED_ESM_URL_SCHEME，
+    // 导致有宿主包的 Windows profile 自检必败、完整安装回滚。改用 pathToFileURL 生成 file:// URL。
+    const entryUrl = pathToFileURL(path.join(target, 'lib/engine/base.js')).href
+    const script = `await import(${JSON.stringify(entryUrl)}); console.log('ok')`
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15000 })
     if (!out.includes('ok')) throw new Error('import 没跑通')
     return 'import 通过（宿主包可解析）'
