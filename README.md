@@ -26,7 +26,7 @@
 
 - 设计取向（改代码先读）：[docs/ORIENTATION.md](docs/ORIENTATION.md)
 - 详细说明（做什么、怎么回取、限制、验证数据）：[docs/DETAIL.md](docs/DETAIL.md)
-- 测试：本包随附 `test/`，补齐宿主依赖后 `node --test test/*.test.mjs`（当前全量 250 项；无宿主包时部分用例自动跳过）。
+- 测试：本包随附 `test/`，补齐宿主依赖后 `node --test test/*.test.mjs`（当前全量 259 项；无宿主包时部分用例自动跳过）。
 
 ## 取回原文
 
