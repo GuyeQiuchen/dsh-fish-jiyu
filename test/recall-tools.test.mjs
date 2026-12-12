@@ -29,10 +29,10 @@ function setup(events = []) {
   return { ctx, defs, exec }
 }
 
-test('注册：三个工具都挂上', () => {
+test('注册：四个工具都挂上', () => {
   const { ctx, defs } = setup()
-  assert.equal(registerRecallTools(ctx), 3)
-  assert.deepEqual(defs.map((def) => def.name), ['jiyu_search', 'jiyu_recall', 'jiyu_blocks'])
+  assert.equal(registerRecallTools(ctx), 4)
+  assert.deepEqual(defs.map((def) => def.name), ['jiyu_search', 'jiyu_recall', 'jiyu_blocks', 'jiyu_find'])
 })
 
 test('注册：没有 tools 服务时返回 0，不抛', () => {

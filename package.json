@@ -1,6 +1,6 @@
 {
   "name": "dsh-fish-jiyu",
-  "version": "1.4.3",
+  "version": "1.5.0",
   "type": "module",
   "description": "No model calls, cheaper than model-based compaction, three-band retention that keeps the transition smooth; folded text stays searchable (jiyu_search), pageable (jiyu_recall) and listable (jiyu_blocks).",
   "keywords": [
@@ -13,9 +13,9 @@
     "dsh-plugin",
     "recall"
   ],
-  "main": "index.js",
+  "main": "./view.js",
   "exports": {
-    ".": "./index.js",
+    ".": "./view.js",
     "./engine": "./index.js",
     "./tool": "./tool.js",
     "./view": "./view.js",
@@ -30,6 +30,7 @@
     "tool.js",
     "view.js",
     "client.js",
+    "settings.html",
     "inspect.html",
     "lib",
     "cordis.patch.yml",
@@ -68,7 +69,7 @@
     "dsh": "^0.2.2-rc.1"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node scripts/test.mjs",
     "sim": "node scripts/sim-constraints.mjs"
   },
   "author": "GuyeQiuchen",

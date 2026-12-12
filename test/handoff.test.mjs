@@ -224,11 +224,14 @@ test('带 age=0 卡片的块强制落到中段（哪怕它是最近一块）', (
   assert.equal(tierOf(9, 10, 5, { text: '普通块', tools: [] }, []), 0) // 对照：最近一块仍是原文
 })
 
-test('事实行把卡片降成 age=1 的一行，且只降一次', () => {
+test('事实行把卡片降成 age=1，正文保留原格式，且只降一次', () => {
   const block = { text: card, startSeq: 10, endSeq: 23, tools: [] }
   const line = factLine(block)
-  assert.match(line, /^\[HANDOFF v1 age=1 from=seq 10-22\]/)
-  assert.doesNotMatch(line, /↳/)
+  // 2026-12-11：事实行不再被卡片替换，卡片附在后面（事实+），age 照旧推一级
+  assert.match(line, /『用户』/)
+  assert.match(line, /\[HANDOFF v1 age=1 from=seq 10-22\]/)
+  // 2026-12-09 主人定：不再压成一行，主人/我各占一行、保留「↳」标记
+  assert.match(line, /↳/)
   // 已经降级的卡片不再被特判：最近一块照常落原文
   const aged = { text: line, startSeq: 10, endSeq: 23, tools: [] }
   assert.equal(tierOf(9, 10, 5, aged, []), 0)
@@ -239,14 +242,19 @@ test('降级不挑条：八条摘录全部进事实行（2026-12-04 主人定）
   const big = `[HANDOFF v1 age=0 from=seq 10-40]\n${lines.join('\n')}`
   const block = { text: big, startSeq: 10, endSeq: 41, tools: [] }
   const line = factLine(block)
-  assert.match(line, /^\[HANDOFF v1 age=1 from=seq 10-40\]/)
+  assert.match(line, /\[HANDOFF v1 age=1 from=seq 10-40\]/)
   for (let i = 1; i <= 8; i += 1) assert.match(line, new RegExp(`第${i}条要点`))
   assert.doesNotMatch(line, /（截断）/)
 })
 
-test('超安全阀才截断，并标出来', () => {
+test('显式给了字符上限才截断，并标出来（默认不裁，2026-12-09 主人定）', () => {
   const huge = `[HANDOFF v1 age=0 from=seq 1-2]\n${'很长的一句摘录'.repeat(300)}`
-  const line = ageHandoff(huge)
+  // 默认：只转格式，不裁内容——长度由生成侧的 handoffBudget 负责
+  const untouched = ageHandoff(huge)
+  assert.ok(untouched.length > 1200)
+  assert.ok(!untouched.includes('截断'))
+  // 显式给上限时仍然截断并标记
+  const line = ageHandoff(huge, 1200)
   assert.ok(line.length <= 1200)
   assert.match(line, /（截断）$/)
 })
@@ -266,8 +274,8 @@ test('事实行不吃 factCap：卡片整条穿过去', () => {
     entries, blocks, targetTokens: 200, nearBlocks: 1, factCap: 30,
     estimate: (text) => String(text ?? '').length,
   })
-  const mid = result.entries.find((entry) => String(entry.text).startsWith('[HANDOFF'))
-  assert.ok(mid !== undefined, '卡片应落进中段事实行')
+  const mid = result.entries.find((entry) => String(entry.text).includes('[HANDOFF'))
+  assert.ok(mid !== undefined, '卡片应跟在中段事实行后面')
   assert.equal(mid.text.length > 150, true, '事实行不该被 factCap=30 裁短')
   assert.match(mid.text, /第6条很长很长的要点内容/)
 })
@@ -516,13 +524,17 @@ test('B3：被截断的 JSON 也要救回前面几条', async () => {
   assert.equal(picks[0].seq, 10)
 })
 
-test('B2：提示词要求的条数与卡片容量同源（一行约 50 token）', async () => {
+test('B2：提示词要求的条数与卡片容量同源（一行约 33 字/20 token）', async () => {
   const { buildPrompt } = await import('../lib/handoff.js')
   const pool = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, role: i % 2 === 0 ? 'U' : 'A', text: `第${i}句` }))
-  const text = buildPrompt(pool, { quoteBudgetChars: 4000 }, 700)
+  // 2026-12-09 主人定：给了预算就要用上。条数上限按 33 token/行 估（1200 token → 约 36 条），
+  // 但真实卡片 1200 token 能装 90 条左右，所以这个上限只是"别超"，不再是"别多"。
+  const text = buildPrompt(pool, { quoteBudgetChars: 4000 }, 1200)
   const m = /最多 (\d+) 条/.exec(text)
   assert.ok(m !== null)
-  assert.ok(Number(m[1]) <= 20, `要求的条数 ${m[1]} 超出卡片容量`)
+  const asked = Number(m[1])
+  assert.ok(asked >= 30 && asked <= 40, `1200 token 应要求 30–40 条，实际 ${asked}`)
+  assert.match(text, /尽量挑满/, '提示词要鼓励用满预算')
 })
 
 test('B5：最新一条超预算时跳过它，池子不许变空', async () => {
@@ -563,4 +575,69 @@ test('裁剪分支不炸：撞预算后按组丢行，仍出卡（2026-12-06 修
   assert.equal(out.truncated, true)
   assert.ok(out.rows > 0 && out.rows < picks.length, '应丢掉了部分组：' + out.rows)
   assert.match(out.text, /^\[HANDOFF v1 age=0/)
+})
+
+test('卡片计数：数投影结果里的卡（事件层带过去的也算），不数来源', async () => {
+  const { countCardsInEntries } = await import('../lib/linear.js')
+  const entries = [
+    { text: '普通原文，没有卡' },
+    { text: '[HANDOFF v1 age=0 from=seq 33442-36315]\n主人：「预算调到 1000」' },
+    { text: '[块 seq 1-2 · 收尾「…」 · [HANDOFF v1 age=1 from=seq 1-2] 主人：「预算调到 1000」' },
+    // 同一张卡在别处重复出现（拼接/合并）：按整串去重，只算一次
+    { text: '[HANDOFF v1 age=1 from=seq 1-2] 主人：「预算调到 1000」' },
+  ]
+  const out = countCardsInEntries(entries)
+  assert.equal(out.total, 2, '两张不同的卡')
+  assert.equal(out.aged, 1, '只有 age=1 的那张要计入预留')
+  assert.deepEqual(countCardsInEntries(null), { total: 0, aged: 0 })
+  assert.deepEqual(countCardsInEntries([]), { total: 0, aged: 0 })
+})
+
+test('卡片计数：夹在句子里的卡片字样不算（只有行首的卡才算）', async () => {
+  const { countCardsInEntries } = await import('../lib/linear.js')
+  // 2026-12-10 真实事故：这行是工具输出里引用的样例，被当成了卡片带进检查点
+  const inline = countCardsInEntries([{ text: '工具输出：示例 · 收尾「…」 · [HANDOFF v1 age=2 from=seq 9-9] 样例' }])
+  assert.deepEqual(inline, { total: 0, aged: 0 }, '夹在句子里的不算')
+  const lineStart = countCardsInEntries([{ text: '[HANDOFF v1 age=2 from=seq 9-9]\n主人：「甲」' }])
+  assert.deepEqual(lineStart, { total: 1, aged: 1 }, '独占一行的才算')
+})
+
+test('行内引用的卡片样例不算卡（2026-12-10 真实事故：测试样例被当成卡带进检查点）', async () => {
+  const { assignBlocks } = await import('../lib/linear.js')
+  const { freshHandoffText } = await import('../lib/linear.js')
+  const nodes = [
+    { seq: 1, role: 'user', text: '跑一下测试', time: '12-09 23:00', cardSource: undefined },
+    { seq: 2, role: 'assistant', text: '样例输出：· 收尾「…」 · [HANDOFF v1 age=0 from=seq 1-2] 主人：「预算调到 1000」', time: '12-09 23:00' },
+  ]
+  const blocks = assignBlocks(nodes)
+  assert.equal(blocks[0].cards.length, 0, '夹在句子里的卡片字样不许进 cards')
+  assert.equal(freshHandoffText(blocks[0]), '', '也不许被当成卡渲染')
+})
+
+test('独占一行的真卡照样认（卡片头必须在行首）', async () => {
+  const { cardsInText, assignBlocks, freshHandoffText } = await import('../lib/linear.js')
+  const card = '[HANDOFF v1 age=0 from=seq 10-22]\n主人：「甲」\n↳ 我：「乙」'
+  const found = cardsInText(`开头一句\n${card}\n后面一句`)
+  assert.equal(found.length, 1)
+  assert.match(found[0], /age=0 from=seq 10-22/)
+  const blocks = assignBlocks([{ seq: 10, role: 'assistant', text: `正文\n${card}`, time: '12-09 23:00', cardSource: 'checkpoint' }])
+  assert.equal(blocks[0].cards.length, 1)
+  assert.match(freshHandoffText(blocks[0]), /主人：「甲」/)
+})
+
+test('A16：卡片预算不许引用后面才声明的最终值（TDZ）', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  // 2026-12-10 事故：cardsToPayEstimate 引用了 763 行才声明的 willGenerateCardFinal，
+  // 每次压缩都抛 ReferenceError 被 catch 吞掉，两次投影静默跳过。
+  const decl = src.indexOf('let willGenerateCardFinal')
+  assert.ok(decl > 0, 'index.js 里应该有 willGenerateCardFinal 的声明')
+  const before = src.slice(0, decl)
+  assert.ok(!/cardsToPayEstimate[^\n]*willGenerateCardFinal/.test(before), '声明之前不许引用它')
+})
+
+test('A17：投影失败要落 skip.log，不能只有 stderr', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  assert.match(src, /skip\.log/, 'catch 里必须把跳过原因写进本机 skip.log')
 })

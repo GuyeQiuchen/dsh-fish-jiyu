@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { reportPath } from './lib/report.js'
+import { readSettings, writeSettings } from './lib/tuner.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -72,6 +73,40 @@ export function apply(ctx) {
       kind: 'exact',
       path: '/dsh-fish-jiyu/inspect.html',
       handler: serve(path.join(HERE, 'inspect.html'), 'text/html; charset=utf-8'),
+    }),
+  )
+  // 2026-12-09：调参页（溯做的页面，我这边接上策略切换）。读写 profile 里的 compaction-jiyu 配置块。
+  ctx.effect(() =>
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/dsh-fish-jiyu/settings.html',
+      handler: serve(path.join(HERE, 'settings.html'), 'text/html; charset=utf-8'),
+    }),
+  )
+  ctx.effect(() =>
+    ctx.webServer.register({
+      kind: 'exact',
+      path: '/dsh-fish-jiyu/settings.json',
+      handler: async (req, res) => {
+        const json = (code, obj) => {
+          const body = Buffer.from(JSON.stringify(obj), 'utf8')
+          res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': body.length })
+          res.end(body)
+        }
+        try {
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            json(200, await readSettings())
+            return
+          }
+          if (req.method !== 'POST') { json(405, { ok: false, reason: 'GET/POST only' }); return }
+          const chunks = []
+          for await (const chunk of req) chunks.push(chunk)
+          const payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+          json(200, await writeSettings(payload))
+        } catch (error) {
+          json(500, { ok: false, reason: String(error?.message ?? error) })
+        }
+      },
     }),
   )
   ctx.effect(() =>

@@ -130,6 +130,9 @@ AI 也可以用 `jiyu_inspect` 工具拿同一份数据，两条路读同一个�
 index.js             引擎类（继承 lib/engine/base.js 的引擎基类）
 lib/compiler/        编译器与投影（条目、词元、噪声、检查点）
 lib/linear.js        投影纯函数（分块、分档、关键词、索引、取回匹配）
+lib/block-index.js   块级检索索引（BM25，落本机 side 文件，不进上下文）
+lib/block-summary.js 可选块摘要（默认 off；provider/model 不写就跟随 handoff）
+lib/event-merge.js   可选事件合并（模型判同题 + 合成一句；只并首尾相接、每条一次）
 cordis.patch.yml     profile 补丁（关 fold/basic，insert compaction-jiyu）
 locale/{zh,en}.json  插件市场条目文案（title / description / detail）
 docs/DETAIL.md       本文件
@@ -174,13 +177,14 @@ uninstall.ps1        回滚到安装前配置（basic 兜底与 local-packages �
 
 以前这里写着「取回：`recall(seq)` 或 `search(关键词)`」，但那两个工具在宿主里并不存在——原文确实没删，可能不能取回全看有没有人手动解压日志。这一版把承诺补成了工具。
 
-**三个工具，全部只读。**
+**四个工具，全部只读。**
 
 | 工具 | 做什么 | 边界 |
 | --- | --- | --- |
 | `jiyu_search(query, limit, all)` | 按词在事件正文里搜（用户话、助手话、工具调用与结果都算），返回 `seq` + 摘录，标注「已折叠 / 在窗口内」 | 字面匹配，不做同义词；默认就搜全部事件，`all` 只切换「已折叠 / 在窗口内」的标注口径 |
 | `jiyu_recall(from, to, offset, maxChars)` | 按 `seq` 区间读回原文，默认 6000 字一页，页尾给下一个 `offset` | 只读，不改 surface；分页是为了不撞工具结果截断 |
 | `jiyu_blocks(tier, limit)` | 读最近一次压缩报告，列块：档位、`seq` 区间、分档理由 | 只读报告，没有报告就说没有 |
+| `jiyu_find(query, limit)` | 在最近一次压缩建的块索引里做本地 BM25 定位，返回 1–3 个块区间 + 摘录，零模型调用 | 只覆盖最近一次压缩；索引坏了就当没有（压缩照常） |
 
 **为什么不做成「按块 decompress」。** 块只是压缩时的一个分组，日志里没有块边界；按 `seq` 区间取回是同一件事，而且不依赖引擎记住块号——重启后报告在、块号就在，报告没了也还能按搜索到的 `seq` 取。
 

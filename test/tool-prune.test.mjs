@@ -450,3 +450,33 @@ test('替换行必须在 turn 内：turn/end 之前写才合法', () => {
   assert.equal(applyPrunings(after, second.selected).pruned.length, 1)
   assert.throws(() => validateSession(after), /outside an open turn/)
 })
+
+test('allowMissingExit：默认关时不切「没有退出码」的 shell 结果', () => {
+  const events = [
+    { type: 'user/message', data: userMessage().data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall().data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(3, 'x'.repeat(12000), { exitCode: undefined }).data, opts: { surfaceOp: 'append' } },
+  ]
+  assert.deepEqual(collectTurnToolResults(makeSession(events), 1).map((i) => i.seq), [], '默认必须挡住')
+})
+
+test('allowMissingExit：打开后放行无退出码，但仍拒绝 isError 与非零退出码', () => {
+  const events = [
+    { type: 'user/message', data: userMessage().data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall('c1').data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(3, 'x'.repeat(12000), { toolCallId: 'c1', exitCode: undefined }).data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall('c2').data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(5, 'y'.repeat(12000), { toolCallId: 'c2', exitCode: undefined, isError: true }).data, opts: { surfaceOp: 'append' } },
+    { type: 'assistant/message', data: assistantCall('c3').data, opts: { surfaceOp: 'append' } },
+    { type: 'tool/result', data: toolResult(7, 'z'.repeat(12000), { toolCallId: 'c3', exitCode: 1 }).data, opts: { surfaceOp: 'append' } },
+  ]
+  const out = collectTurnToolResults(makeSession(events), 1, { ...TOOL_PRUNE_DEFAULTS, allowMissingExit: true })
+  assert.deepEqual(out.map((item) => item.seq), [3], '只放行无退出码且非错误的那条')
+  assert.equal(out[0].exitCode, undefined)
+})
+
+test('allowMissingExit：配置里只有字符串 "true" 不算打开', () => {
+  assert.equal(resolveToolPruneConfig({ allowMissingExit: 'true' }).allowMissingExit, false)
+  assert.equal(resolveToolPruneConfig({ allowMissingExit: true }).allowMissingExit, true)
+  assert.equal(TOOL_PRUNE_DEFAULTS.allowMissingExit, false)
+})

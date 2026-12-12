@@ -4,24 +4,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  short,
-  stripReminders,
-  assignBlocks,
-  extractKeywords,
-  blockKeywords,
-  tierOf,
-  keepSpans,
-  hardMarks,
-  factLine,
-  hasFactContent,
-  keywordLine,
-  pointerize,
-  projectRegion,
-  buildIndexLine,
-  parseIndex,
-  matchIndex,
-} from '../lib/linear.js'
+import { short, stripReminders, assignBlocks, extractKeywords, blockKeywords, tierOf, keepSpans, hardMarks, factLine, hasFactContent, keywordLine, pointerize, projectRegion, buildIndexLine, parseIndex, matchIndex } from '../lib/linear.js'
 
 /** 造一个节点。 */
 const node = (seq, role, text, tool = '') => ({ seq, role, text, tool, time: 1795400000000 + seq })
@@ -95,13 +78,7 @@ test('hardMarks：普通闲聊不标', () => {
   assert.deepEqual(hardMarks({ text: '好的，那就先这样吧' }), [])
 })
 
-test('factLine：有块头、收尾、取回指引', () => {
-  const [block] = assignBlocks([node(7, 'user', '改阈值'), node(8, 'assistant', '改好了')])
-  const line = factLine(block, { withEnding: true })
-  assert.match(line, /\[块 seq 7-8/)
-  assert.match(line, /原文按 seq 取回/)
-  assert.match(line, /收尾/)
-})
+
 
 test('factLine：withEnding=false 时不写收尾', () => {
   const [block] = assignBlocks([node(1, 'user', '问'), node(2, 'assistant', '答')])
@@ -217,4 +194,23 @@ test('时间戳：每个回合一行 [MM-DD HH:mm]，正文不含时间戳', () 
   // 时间戳行紧贴在块首条之前
   const idx = result.entries.findIndex((entry) => /^\[\d{2}-\d{2} \d{2}:\d{2}\]$/.test(String(entry.text)))
   assert.equal(Number(result.entries[idx + 1].seq), 1)
+})
+
+
+
+test('事实行句式：『用户』四十字 + seq / ↑『助手』八十字 + seq', () => {
+  const [block] = assignBlocks([node(7, 'user', '改阈值'), node(8, 'assistant', '改好了，阈值降到 1000。还有别的吗？')])
+  const line = factLine(block, { withEnding: true })
+  assert.match(line, /^『用户』改阈值 seq 7$/m)
+  assert.match(line, /^  ↑『助手』改好了，阈值降到 1000。 seq 8$/m)
+})
+
+test('助手那行走首句（断在句号），后半段补充不进来', () => {
+  const [block] = assignBlocks([
+    node(11, 'user', '峰谷几点'),
+    node(12, 'assistant', '峰时是 9:00–12:00、14:00–18:00，其余谷时。另外打包那次算例外。'),
+  ])
+  const line = factLine(block)
+  assert.match(line, /↑『助手』峰时是 9:00–12:00、14:00–18:00，其余谷时。/)
+  assert.doesNotMatch(line, /另外打包那次/)
 })

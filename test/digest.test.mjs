@@ -24,3 +24,15 @@ run('模块可重复导入', typeof again, 'function')
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`}`)
 process.exitCode = failures === 0 ? 0 : 1
+
+// —— 失败结果紧凑摘要（2026-12-10 主人定，样例已确认）——
+import { compactFailure as compactBase } from '../lib/linear.js'
+const compact = (t) => compactBase(t)
+
+run('空文本', compact(''), '')
+run('子代理已满', compact('Error: subagent limit reached (active child limit: 20); wait'), '失败 · 子代理已满')
+run('抓取失败', compact('Error: web fetch failed: TypeError: fetch failed'), '失败 · TypeError · 抓取失败')
+run('文件不存在', compact("ENOENT: no such file or directory, open '/root/x/index.md.bak'"), '失败 · ENOENT · 文件不存在')
+run('命令不存在（不重复类型）', compact('bash: line 1: rg: command not found'), '失败 · 命令不存在')
+run('带文件行号', compact("TypeError: Cannot read properties of undefined (reading 'kind')\n  at f (/x/index.js:594:20)"), '失败 · TypeError · 读取空值 · index.js:594')
+run('断言失败', compact('AssertionError [ERR_ASSERTION]: 卡片必须还有一行在上下文里'), '失败 · AssertionError · 卡片必须还有一行在上下文里')

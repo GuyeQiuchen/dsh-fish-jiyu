@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>鲫鱼调参</title>
+<style>
+  /* 深浅两套都由 JS 从父页面底色推导后覆盖；这里的值只是兜底 */
+  :root {
+    --bg:#07080d; --panel:#0f1118; --line:#1e2230; --text:#e6e9f0; --dim:#8b93a7;
+    --ok:#4ade80; --warn:#fbbf24; --btn:#1b2130; --accent:#1f6feb; --thumb:#3a4152;
+    --ctl-w:340px; --label-w:180px;
+  }
+  * { box-sizing: border-box; }
+  html { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--thumb); border-radius: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  body { margin:0; padding:20px 22px 64px; background:var(--bg); color:var(--text);
+         font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  .card h2 { font-size:13px; margin:0 0 10px; color:var(--dim); font-weight:600; letter-spacing:.04em; }
+  .row { display:grid; grid-template-columns:var(--label-w) minmax(0,1fr); gap:2px 14px;
+         align-items:center; padding:6px 0; border-top:1px solid transparent; }
+  .row > label { color:var(--text); grid-row:span 2; }
+  .row .ctl { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .row .hint { grid-column:2; color:var(--dim); font-size:12px; }
+  .row.scope-hidden { display:none; }
+  input[type=number], input[type=text], select {
+    background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px;
+    height:32px; padding:0 10px; width:min(100%, var(--ctl-w)); font:inherit;
+    box-shadow:none; outline:none; }
+  input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); }
+  select:focus-visible, input:focus-visible, button:focus-visible {
+    box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); border-color:var(--accent); }
+  button { background:var(--btn); color:var(--text); border:1px solid var(--line); border-radius:8px;
+           height:32px; padding:0 14px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .footer { position:sticky; bottom:0; margin:14px -22px -64px; padding:12px 22px;
+            background:var(--bg); border-top:1px solid var(--line); display:flex; gap:10px; align-items:center; }
+  #msg { color:var(--dim); }
+  #msg.ok { color:var(--ok); }
+  #msg.err { color:var(--warn); }
+  .eff { color:var(--dim); font-size:12px; margin-top:8px; white-space:pre-wrap; }
+  .badge { display:inline-block; font-size:11px; color:var(--dim); border:1px solid var(--line);
+           border-radius:999px; padding:1px 8px; }
+  #themeInfo { display:none; }
+  body.debug #themeInfo { display:block; }
+</style>
+</head>
+<body>
+<h1>鲫鱼调参</h1>
+<div class="sub">写进 profile 的 cordis.patch.yml，<b>存完要重启 DSH 才生效</b>。原文件会先备份成 .bak-tuner-时间戳。</div>
+<div class="sub" id="themeInfo"></div>
+
+<div class="card">
+  <h2>压缩策略</h2>
+  <div class="row"><label>模式</label>
+    <div class="ctl"><select id="mode">
+      <option value="window">小窗口优先（旧策略）</option>
+      <option value="rules">长记忆优先（不用模型）</option>
+      <option value="model">长记忆优先（用模型）</option>
+    </select></div>
+    <span class="hint" id="modeHint"></span>
+  </div>
+  <div class="eff" id="effective"></div>
+</div>
+
+<div class="card" id="blockSummaryCard">
+  <h2>长记忆优先·用模型（块摘要）</h2>
+  <div class="row"><label>provider / model</label>
+    <div class="ctl"><input id="blockSummaryProvider" type="text" placeholder="provider"><input id="blockSummaryModel" type="text" placeholder="model"></div>
+    <span class="hint">两格都留空 = 沿用 H 卡片那对，一般不用填</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>触发与保留</h2>
+  <div class="row"><label>触发线 thresholdRatio</label>
+    <div class="ctl"><input id="thresholdRatio" type="number" min="0.05" max="0.95" step="0.05"></div>
+    <span class="hint">窗口用到这个比例时压缩，0.5 = 一半</span>
+  </div>
+  <div class="row"><label>保留轮数 retainTurns</label>
+    <div class="ctl"><input id="retainTurns" type="number" min="0" step="1"></div>
+    <span class="hint">最近几轮不折</span>
+  </div>
+  <div class="row"><label>近段预算 retainTokens</label>
+    <div class="ctl"><input id="retainTokens" type="number" min="0" step="1024"></div>
+    <span class="hint">超过这个量才允许折；不是"保这么多原文"</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>小切 toolPrune</h2>
+  <div class="row"><label>小切开关</label>
+    <div class="ctl"><select id="toolPruneMode"><option value="on">on 开</option><option value="off">off 关</option></select></div>
+    <span class="hint">关掉 = 一条都不切，原样留在上下文里</span>
+  </div>
+  <div class="row"><label>小切模式</label>
+    <div class="ctl"><select id="toolPruneStrategy">
+      <option value="legacy">旧策略小切（按工具挑）</option>
+      <option value="event">长记忆小切（整回合一刀）</option>
+    </select><span class="badge" id="scopeBadge"></span></div>
+    <span class="hint">两种可以混搭：压缩用长记忆优先，小切照样能用旧策略</span>
+  </div>
+  <div class="row" data-scope="event"><label>占位样式 placeholder</label>
+    <div class="ctl"><input id="placeholder" type="text" placeholder="『QAQ』"></div>
+    <span class="hint">同一回合其余被切的留这一行；可用 {seq} {tool} {action}，如『已切』{seq}</span>
+  </div>
+  <div class="row" data-scope="event"><label>一刀门槛 eventModeMinTokens</label>
+    <div class="ctl"><input id="eventModeMinTokens" type="number" min="1" step="100"></div>
+    <span class="hint">一回合里除回答与快照外的内容合计到这个数就整刀切；失败永远切；ask_user_question 的回执恒不切</span>
+  </div>
+  <div class="row" data-scope="legacy"><label>放行无退出码 allowMissingExit</label>
+    <div class="ctl"><input id="allowMissingExit" type="checkbox"></div>
+    <span class="hint">本地子进程不给退出码时也允许切</span>
+  </div>
+  <div class="row" data-scope="legacy"><label>门槛 minTokens</label>
+    <div class="ctl"><input id="minTokens" type="number" min="100" step="100"></div>
+    <span class="hint">单条输出超过这个 token 才进候选</span>
+  </div>
+  <div class="row" data-scope="legacy"><label>read 门槛</label>
+    <div class="ctl"><input id="minTokensRead" type="number" min="100" step="100"></div>
+  </div>
+  <div class="row" data-scope="legacy"><label>grep 门槛</label>
+    <div class="ctl"><input id="minTokensGrep" type="number" min="100" step="100"></div>
+  </div>
+  <div class="row" data-scope="legacy"><label>读文件命令门槛</label>
+    <div class="ctl"><input id="bashFileReadMinTokens" type="number" min="100" step="100"></div>
+    <span class="hint">sed/cat/head/tail/grep/rg/awk</span>
+  </div>
+  <div class="row" data-scope="legacy"><label>取消整条跳过名单</label>
+    <div class="ctl"><input id="protectedCommandsEmpty" type="checkbox"></div>
+    <span class="hint">勾上 = 没有例外</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>H 卡片 handoff</h2>
+  <div class="row"><label>模式 mode</label>
+    <div class="ctl"><select id="handoffMode"><option value="off">off 关</option><option value="on">on 生成并注入</option></select></div>
+  </div>
+  <div class="row"><label>额度 maxTokens</label>
+    <div class="ctl"><input id="handoffMaxTokens" type="number" min="200" step="100"></div>
+    <span class="hint">单次卡片最多挑多少 token 原话；预留按它算</span>
+  </div>
+  <div class="row"><label>下限 minTargetTokens</label>
+    <div class="ctl"><input id="handoffMinTargetTokens" type="number" min="0" step="1024"></div>
+    <span class="hint">压缩目标低于它就跳过出卡</span>
+  </div>
+  <div class="row"><label>provider</label>
+    <div class="ctl"><input id="handoffProvider" type="text"></div>
+    <span class="hint">"长记忆优先（用模型）"也用它（除非块摘要里单独填了）</span>
+  </div>
+  <div class="row"><label>model</label>
+    <div class="ctl"><input id="handoffModel" type="text"></div>
+  </div>
+</div>
+
+<div class="footer">
+  <button class="primary" id="save">保存</button>
+  <button id="reload">重新读取</button>
+  <span id="msg"></span>
+</div>
+
+<script>
+const FIELDS = ['mode','blockSummaryProvider','blockSummaryModel','thresholdRatio','retainTurns','retainTokens',
+  'toolPruneMode','toolPruneStrategy','eventModeMinTokens','placeholder','allowMissingExit','minTokens','minTokensRead','minTokensGrep','bashFileReadMinTokens','protectedCommandsEmpty',
+  'handoffMode','handoffMaxTokens','handoffMinTargetTokens','handoffProvider','handoffModel'];
+const HINTS = {
+  window: '旧策略：近段吃满，更早的直接跳关键词。零模型调用',
+  rules: '近段原文 + 中间两行事实 + 关键词，每次只降一级。零模型调用',
+  model: '跟"不用模型"一样，只是中间那行事实由模型写成一段话。压缩会慢十几秒',
+};
+const EVENT_ONLY = ['placeholder','eventModeMinTokens'];
+const LEGACY_ONLY = ['allowMissingExit','minTokens','minTokensRead','minTokensGrep','bashFileReadMinTokens','protectedCommandsEmpty'];
+
+const msg = document.getElementById('msg');
+const effBox = document.getElementById('effective');
+function say(text, kind) { msg.textContent = text; msg.className = kind || ''; }
+function hint() { document.getElementById('modeHint').textContent = HINTS[document.getElementById('mode').value] || ''; }
+
+// ── 按小切模式分组显隐（照溯 2026-12-11 的建议）────────────────────────────
+// placeholder 只在 event 分支用（lib/tool-prune.js:595），旧策略走 cutLineText 的固定行。
+function applyScope() {
+  const on = document.getElementById('toolPruneMode').value !== 'off';
+  const strategy = document.getElementById('toolPruneStrategy').value;
+  const event = strategy === 'event';
+  const show = new Set(on ? (event ? EVENT_ONLY : LEGACY_ONLY) : []);
+  let hidden = 0;
+  for (const row of document.querySelectorAll('.row[data-scope]')) {
+    const scope = row.dataset.scope;
+    const visible = on && ((scope === 'event') === event);
+    row.classList.toggle('scope-hidden', !visible);
+    if (!visible) hidden += 1;
+  }
+  for (const id of [...EVENT_ONLY, ...LEGACY_ONLY]) {
+    const el = document.getElementById(id);
+    if (el && !show.has(id)) el.disabled = true; else if (el) el.disabled = false;
+  }
+  const badge = document.getElementById('scopeBadge');
+  badge.textContent = on ? (event ? '当前显示：长记忆小切' : '当前显示：旧策略小切') : '小切已关';
+  const bs = document.getElementById('blockSummaryCard');
+  if (bs) bs.style.display = document.getElementById('mode').value === 'model' ? '' : 'none';
+  return hidden;
+}
+
+// ── 主题：同源 iframe，读父页面底色推导；读不到退回系统偏好 ────────────────
+function parentDoc() {
+  try {
+    const w = window.parent;
+    if (w && w !== window && w.document) return w.document;
+  } catch { return null }
+  return null;
+}
+function parseColor(str) {
+  const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/u.exec(str || '');
+  if (!m) return null;
+  return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+}
+function lum(c) { return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255; }
+function parentBackground(doc) {
+  if (!doc) return null;
+  for (const el of [doc.documentElement, doc.body]) {
+    if (!el) continue;
+    const c = parseColor(getComputedStyle(el).backgroundColor);
+    if (c && c.a >= 0.95) return c;
+  }
+  return null;
+}
+function mix(a, b, t) { return { r: Math.round(a.r + (b.r - a.r) * t), g: Math.round(a.g + (b.g - a.g) * t), b: Math.round(a.b + (b.b - a.b) * t) }; }
+function rgb(c) { return `rgb(${c.r}, ${c.g}, ${c.b})`; }
+
+function applyTheme() {
+  const forced = new URLSearchParams(location.search).get('theme');
+  const doc = parentDoc();
+  let source = '系统偏好';
+  let theme = null;
+  let bg = null;
+  if (forced === 'light' || forced === 'dark') { theme = forced; source = '强制参数'; }
+  else {
+    const de = doc?.documentElement;
+    const flag = `${de?.className || ''} ${de?.dataset?.theme || ''}`;
+    if (/dark/u.test(flag)) { theme = 'dark'; source = '父页面 class'; }
+    else if (/light/u.test(flag)) { theme = 'light'; source = '父页面 class'; }
+    else {
+      bg = parentBackground(doc);
+      if (bg) { theme = lum(bg) < 0.5 ? 'dark' : 'light'; source = `父页面底色推导 ${rgb(bg)}`; }
+    }
+  }
+  if (!theme) theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+
+  // 取其底色：强制/系统时自己给一个近似的客户端底色
+  const base = bg ?? (theme === 'dark' ? { r: 21, g: 21, b: 23 } : { r: 255, g: 255, b: 255 });
+  const text = theme === 'dark' ? { r: 230, g: 233, b: 240 } : { r: 26, g: 29, b: 36 };
+  const toward = theme === 'dark' ? { r: 255, g: 255, b: 255 } : { r: 0, g: 0, b: 0 };
+  const s = root.style;
+  s.setProperty('--bg', rgb(base));
+  s.setProperty('--panel', rgb(base));
+  s.setProperty('--line', rgb(mix(base, text, 0.14)));
+  s.setProperty('--text', rgb(text));
+  s.setProperty('--dim', rgb(mix(base, text, 0.62)));
+  s.setProperty('--thumb', rgb(mix(base, text, 0.28)));
+  s.setProperty('--btn', rgb(mix(base, toward, theme === 'dark' ? 0.08 : 0.03)));
+  s.setProperty('--ok', theme === 'dark' ? '#4ade80' : '#15803d');
+  s.setProperty('--warn', theme === 'dark' ? '#fbbf24' : '#b45309');
+
+  const info = document.getElementById('themeInfo');
+  info.textContent = `主题 ${theme} · 来源 ${source} · 底色 ${rgb(base)}`;
+  if (new URLSearchParams(location.search).get('debug') === '1') document.body.classList.add('debug');
+}
+
+const STRATEGY_LABEL = { legacy: '小窗口优先（旧策略）', event: '长记忆优先' };
+function showEffective(e) {
+  if (!e) { effBox.textContent = '当前生效值：还没有压缩报告（跑一次压缩后这里会显示）'; return }
+  const parts = [`最近压缩 ${e.at || '?'}`];
+  parts.push('压缩 ' + (STRATEGY_LABEL[e.strategy] || e.strategy || '?'));
+  if (e.before && e.after) parts.push(`${e.before.toLocaleString()} → ${e.after.toLocaleString()} token（${(e.ratio ? e.ratio * 100 : 0).toFixed(1)}%）`);
+  if (e.tierTokens) parts.push(`原文 ${e.tierTokens.raw} / 事实 ${e.tierTokens.fact} / 关键词 ${e.tierTokens.keyword}`);
+  if (e.demotions) parts.push(`降级 继承 ${e.demotions.carried} → 事实 ${e.demotions.asFact} / 关键词 ${e.demotions.asKeyword} / 出局 ${e.demotions.evicted}`);
+  if (e.filteredToolResults) parts.push(`小切 ${e.filteredToolResults.dropped} 条`);
+  if (e.cards) parts.push(`卡片 live ${e.cards.live} / paid ${e.cards.paid}`);
+  effBox.textContent = '当前生效值：' + parts.join(' · ');
+}
+
+async function load() {
+  say('读取中…');
+  const r = await fetch('settings.json', { cache: 'no-store' });
+  const data = await r.json();
+  if (!data.ok) { say('读取失败：' + data.reason, 'err'); return; }
+  for (const k of FIELDS) {
+    const el = document.getElementById(k);
+    if (!el) continue;
+    const v = data.values[k];
+    if (el.type === 'checkbox') el.checked = v === true;
+    else el.value = v === undefined || v === null ? '' : v;
+  }
+  showEffective(data.effective);
+  hint();
+  applyScope();
+  say('已读取：' + data.file, 'ok');
+}
+
+async function save() {
+  const values = {};
+  for (const k of FIELDS) {
+    const el = document.getElementById(k);
+    if (!el) continue;
+    if (el.type === 'checkbox') values[k] = el.checked;
+    else if (el.type === 'number') values[k] = el.value === '' ? undefined : Number(el.value);
+    else values[k] = el.value;
+  }
+  say('保存中…');
+  const r = await fetch('settings.json', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) });
+  const data = await r.json();
+  if (!data.ok) { say('保存失败：' + data.reason, 'err'); return; }
+  say('已写入，重启 DSH 生效。备份：' + (data.backup || '').split(/[\\/]/u).pop(), 'ok');
+}
+
+applyTheme();
+document.getElementById('save').addEventListener('click', save);
+document.getElementById('reload').addEventListener('click', load);
+document.getElementById('mode').addEventListener('change', () => { hint(); applyScope(); });
+document.getElementById('toolPruneMode').addEventListener('change', applyScope);
+document.getElementById('toolPruneStrategy').addEventListener('change', applyScope);
+load();
+</script>
+</body>
+</html>
